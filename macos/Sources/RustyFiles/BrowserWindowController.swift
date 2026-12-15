@@ -839,6 +839,55 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     var tabAddresses: [String] { tabs.map { Sessions.string($0.url) } }
     var activeTab: Int { active }
 
+    /// The window as it is, for the next start: both panes of every tab and where they have been.
+    var sessionWindow: Sessions.Window {
+        func places(_ urls: [URL]) -> [String] { urls.suffix(50).map(Sessions.string) }
+        return Sessions.Window(
+            tabs: tabAddresses, active: active,
+            details: tabs.map { t in
+                Sessions.Tab(back: places(t.back), forward: places(t.forward), right: t.right.map { Sessions.string($0.url) },
+                             rightBack: t.right.map { places($0.back) }, rightForward: t.right.map { places($0.forward) })
+            },
+            rightActive: rightActive, previews: [leftList.previewShown, rightList.previewShown])
+    }
+
+    /// Opens the window as `sessionWindow` left it. A folder that is gone takes its tab, or its
+    /// pane, with it.
+    func restore(_ w: Sessions.Window) {
+        var restored: [BrowserTab] = [], front = 0
+        for (i, address) in w.tabs.enumerated() {
+            guard let url = Sessions.url(address) else { continue }
+            if i == w.active { front = restored.count }
+            let t = BrowserTab(url: url)
+            if let d = w.details, d.indices.contains(i) {
+                let d = d[i]
+                t.back = d.back.compactMap(Sessions.place)
+                t.forward = d.forward.compactMap(Sessions.place)
+                if !t.isSettings, !t.isDownloads, let right = d.right.flatMap(Sessions.url) {
+                    let r = BrowserTab(url: right)
+                    r.back = (d.rightBack ?? []).compactMap(Sessions.place)
+                    r.forward = (d.rightForward ?? []).compactMap(Sessions.place)
+                    t.right = r
+                }
+            }
+            restored.append(t)
+        }
+        guard !restored.isEmpty else { return }
+        tabs.forEach { $0.stopDiskScansInBothPanes() }
+        tabs = restored
+        active = front
+        rightActive = dual && w.rightActive == true
+        if let p = w.previews, p.count == 2 {
+            rightList.previewShown = p[1]
+            leftList.previewShown = p[0]
+        }
+        root.needsLayout = true
+        for (t, _) in panes { load(t) }
+        refreshTabs()
+        leftList.updateCommands()
+        rightList.updateCommands()
+    }
+
     /// Opens these addresses as the window's tabs (a saved session).
     func restore(_ addresses: [String], active a: Int) {
         let urls = addresses.compactMap(Sessions.url)
@@ -869,6 +918,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     @objc func showCommandPalette(_ sender: Any?) { CommandPalette.show(.all, over: self) }
+    @objc func showHistory(_ sender: Any?) { CommandPalette.show(.history, over: self) }
     @objc func showFolderHistory(_ sender: Any?) { CommandPalette.show(.folders, over: self) }
     @objc func searchTabs(_ sender: Any?) { CommandPalette.show(.tabs, over: self) }
 
@@ -1156,7 +1206,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
                 case .success(let f):
                     t.folder = f
                     t.error = nil
-                    if url.isFileURL { FolderHistory.record(url) }
+                    // a folder listed again where it stands is not another visit
+                    if url.isFileURL, !keepScroll { FolderHistory.record(url) }
                 case .failure(let e):
                     t.folder = nil
                     t.error = Self.describe(e, at: url)

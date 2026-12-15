@@ -62,6 +62,9 @@ enum FolderHistory {
         func score(_ e: Entry) -> Double { Double(e.visits).squareRoot() * 10 - (now - e.last) / 86_400 }
         return entries.filter { FileManager.default.fileExists(atPath: $0.path) }.sorted { score($0) > score($1) }
     }
+
+    /// The same folders as a log, the one visited last first.
+    static var log: [Entry] { folders.sorted { $0.last > $1.last } }
 }
 
 extension AppSettings {
@@ -91,7 +94,7 @@ struct PaletteEntry {
 /// only; for tabs it lists the windows' open tabs and the ones closed recently.
 @MainActor
 final class CommandPalette: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
-    enum Mode { case all, folders, tabs }
+    enum Mode { case all, folders, history, tabs }
 
     private static var current: CommandPalette?
 
@@ -139,18 +142,21 @@ final class CommandPalette: NSObject, NSTextFieldDelegate, NSTableViewDataSource
         case .tabs:
             return controller.paletteTabs()
         case .folders:
-            return folderEntries()
+            return folderEntries(FolderHistory.folders)
+        case .history:
+            return folderEntries(FolderHistory.log, times: true)
         case .all:
-            return commandEntries() + (AppSettings.paletteFolderHistory ? folderEntries() : [])
+            return commandEntries() + (AppSettings.paletteFolderHistory ? folderEntries(FolderHistory.folders) : [])
         }
     }
 
-    private func folderEntries() -> [PaletteEntry] {
+    private func folderEntries(_ folders: [FolderHistory.Entry], times: Bool = false) -> [PaletteEntry] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return FolderHistory.folders.map { e in
+        return folders.map { e in
             let url = URL(fileURLWithPath: e.path)
             let shown = e.path.hasPrefix(home) ? "~" + e.path.dropFirst(home.count) : e.path
-            return PaletteEntry(title: url.lastPathComponent.isEmpty ? e.path : url.lastPathComponent, detail: shown, icon: "folder", hint: "") { [weak controller] in
+            return PaletteEntry(title: url.lastPathComponent.isEmpty ? e.path : url.lastPathComponent, detail: shown, icon: times ? "clock" : "folder",
+                                hint: times ? ItemDisplay.date(Int64(e.last * 1000), style: AppSettings.dateStyle) : "") { [weak controller] in
                 controller?.navigate(to: url)
             }
         }
@@ -284,7 +290,7 @@ final class CommandPalette: NSObject, NSTextFieldDelegate, NSTableViewDataSource
         field.font = .systemFont(ofSize: 17)
         field.placeholderString = switch mode {
         case .all: String(localized: "Type a command, a folder or a path")
-        case .folders: String(localized: "Go to a folder you visited")
+        case .folders, .history: String(localized: "Go to a folder you visited")
         case .tabs: String(localized: "Search open and closed tabs")
         }
         field.delegate = self

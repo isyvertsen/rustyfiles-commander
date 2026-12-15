@@ -20,7 +20,7 @@ extension AppSettings {
 
     /// What a new start opens: the windows and tabs that were open, Home, or chosen pages.
     static var startup: Startup {
-        get { d.string(forKey: "startup").flatMap(Startup.init(rawValue:)) ?? .home }
+        get { d.string(forKey: "startup").flatMap(Startup.init(rawValue:)) ?? .resume }
         set { store(newValue.rawValue, "startup") }
     }
 
@@ -333,7 +333,25 @@ enum Sessions {
     struct Window: Codable {
         var tabs: [String]
         var active: Int
+        // Missing in sessions saved by earlier versions.
+        /// One for each of `tabs`.
+        var details: [Tab]? = nil
+        var rightActive: Bool? = nil
+        /// Whether the left and the right pane show the preview.
+        var previews: [Bool]? = nil
     }
+
+    struct Tab: Codable {
+        var back: [String]
+        var forward: [String]
+        /// The second pane of a split tab.
+        var right: String?
+        var rightBack: [String]?
+        var rightForward: [String]?
+    }
+
+    /// A place in a tab's history. Not looked up: one that is gone says so when it is opened.
+    static func place(_ s: String) -> URL? { s.hasPrefix("rustyfiles:") ? URL(string: s) : URL(fileURLWithPath: s) }
 
     private static let key = "lastSession"
 

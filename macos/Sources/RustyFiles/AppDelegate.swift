@@ -210,7 +210,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func saveSession() {
         // development copies (RF_NOFERRY) leave the real session alone
         guard !restoring, ProcessInfo.processInfo.environment["RF_NOFERRY"] == nil else { return }
-        Sessions.save(controllers.map { Sessions.Window(tabs: $0.tabAddresses, active: $0.activeTab) })
+        // the app quits after its last window closed: that window is what the next start opens
+        guard !controllers.isEmpty else { return }
+        Sessions.save(controllers.map(\.sessionWindow))
     }
 
     /// The first windows, as General › When rustyfiles starts says.
@@ -221,7 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !windows.isEmpty else { openWindow(at: home); return }
             restoring = true
             for w in windows {
-                openWindow(at: home).restore(w.tabs, active: w.active)
+                openWindow(at: home).restore(w)
             }
             restoring = false
             saveSession()
@@ -243,7 +245,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !AppSettings.keepRunning }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { openWindow(at: home) }
+        // kept running with its last window closed: the Dock icon brings that window back
+        if !flag, controllers.isEmpty, AppSettings.startup == .resume { openAtStart() } else if !flag { openWindow(at: home) }
         return true
     }
 
@@ -323,8 +326,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let wc = BrowserWindowController(url: url, selecting: name)
         wc.onClose = { [weak self] closed in
             guard let self else { return }
-            self.controllers.removeAll { $0 === closed }
             // the last window closing keeps its tabs for the next start
+            if self.controllers.count == 1 { self.saveSession() }
+            self.controllers.removeAll { $0 === closed }
             if !self.controllers.isEmpty { self.saveSession() }
         }
         controllers.append(wc)
