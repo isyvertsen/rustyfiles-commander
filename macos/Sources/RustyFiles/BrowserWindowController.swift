@@ -496,6 +496,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
         sidebar.onSelect = { [weak self] item in
             guard let self else { return }
+            if let pair = item.pair { return self.open(pair) }
             guard let url = item.url else { return }
             // a folder opened from the sidebar takes the keyboard: the arrows work in the list at
             // once (the sidebar is mouse-only and would stay first responder); Columns marks its first row
@@ -509,6 +510,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
                 self.navigateTakingKeyboard(to: url, markFirst: opensFolder)
             }
         }
+        sidebar.onNewPanePair = { [weak self] in self?.newPanePair(nil) }
         sidebar.onEject = { [weak self] url in self?.eject(url) }
         handle.currentWidth = { [weak self] in self?.sidebarWidth ?? Metrics.sidebarWidth }
         handle.onDrag = { [weak self] w in
@@ -641,6 +643,32 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
         leftList.updateCommands()
         rightList.updateCommands()
+    }
+
+    /// Go › Pane Pairs: both folders in this tab, each with its pane's history. The left one
+    /// takes the keyboard.
+    @objc func openPanePair(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let pair = PanePairs.all.first(where: { $0.shortcutID == id }) else { return }
+        open(pair)
+    }
+
+    private func open(_ pair: PanePair) {
+        guard let left = PanePair.url(pair.left), let right = PanePair.url(pair.right) else { return }
+        // Settings and Downloads have no second pane
+        if tab.isSettings || tab.isDownloads { openTab(left, activate: true) }
+        if !dual { toggleDualPane(nil) }
+        focusPane(right: true)
+        navigate(to: right)
+        focusPane(right: false)
+        navigate(to: left)
+        leftList.focus()
+    }
+
+    @objc func newPanePair(_ sender: Any?) {
+        func path(_ t: BrowserTab?) -> String? {
+            t.flatMap { $0.url.isFileURL ? ($0.url.path as NSString).abbreviatingWithTildeInPath : nil }
+        }
+        PanePairs.edit(left: path(tabs[active]) ?? "~", right: path(tabs[active].right) ?? "~/Downloads")
     }
 
     // MARK: tabs

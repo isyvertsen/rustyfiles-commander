@@ -187,7 +187,7 @@ enum Shortcuts {
             let items = allItems(menu)
             if let item = items.first(where: { item in
                 guard let action = item.action else { return false }
-                return bindings[NSStringFromSelector(action)] == combo
+                return bindings[identifier(item, action)] == combo
             }), let action = item.action {
                 // An explicit binding takes precedence even if its command is unavailable.
                 item.menu?.update()
@@ -284,10 +284,16 @@ enum Shortcuts {
         let o = overrides
         guard !o.isEmpty else { return }
         for item in allItems(bar) {
-            guard let action = item.action, let c = o[NSStringFromSelector(action)] else { continue }
+            guard let action = item.action, let c = o[identifier(item, action)] else { continue }
             item.keyEquivalent = c.key
             item.keyEquivalentModifierMask = c.flags
         }
+    }
+
+    /// What an item's keys are kept under: its command, or the pane pair it opens.
+    private static func identifier(_ item: NSMenuItem, _ action: Selector) -> String {
+        if let id = item.representedObject as? String, id.hasPrefix(PanePairs.prefix) { return id }
+        return NSStringFromSelector(action)
     }
 
     static func allItems(_ menu: NSMenu) -> [NSMenuItem] {
@@ -303,7 +309,7 @@ enum Shortcuts {
         for top in bar.items {
             guard let sub = top.submenu else { continue }
             for item in allItems(sub) where item.action != nil && !item.isSeparatorItem && item.submenu == nil {
-                let sel = NSStringFromSelector(item.action!)
+                let sel = identifier(item, item.action!)
                 guard seen.insert(sel).inserted, !["terminate:", "hide:", "hideOtherApplications:", "unhideAllApplications:", "performMiniaturize:", "performZoom:", "orderFrontStandardAboutPanel:"].contains(sel)
                 else { continue }
                 let combo = o[sel].flatMap { $0.isPointingShortcut ? $0 : nil }
@@ -432,7 +438,8 @@ extension SettingsContent {
                 buttons: []))
             group = []
         }
-        for c in commands {
+        // the pane pairs have a table of their own
+        for c in commands where !c.selector.hasPrefix(PanePairs.prefix) {
             if c.menu != lastMenu {
                 flush()
                 lastMenu = c.menu
@@ -441,6 +448,7 @@ extension SettingsContent {
         }
         flush()
         return [
+            PanePairs.settingsRow(),
             .card(
                 title: String(localized: "Keyboard shortcuts"),
                 detail: String(localized: "Every menu command can have keys of its own. A shortcut changed here shows in the menu bar at once."),

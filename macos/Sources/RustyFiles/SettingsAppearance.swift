@@ -152,13 +152,14 @@ extension AppSettings {
     // MARK: sidebar and Home sections
 
     enum SidebarSection: String, CaseIterable {
-        case libraries, pinned, cloud, tree, tags, drives
+        case libraries, pinned, panePairs, cloud, tree, tags, drives
 
         var title: String {
             switch self {
             case .cloud: String(localized: "Cloud")
             case .libraries: String(localized: "Applications and Library")
             case .pinned: String(localized: "Pinned")
+            case .panePairs: String(localized: "Pane Pairs")
             case .tree: String(localized: "Folder tree")
             case .tags: String(localized: "Tags")
             case .drives: String(localized: "Drives")
@@ -167,7 +168,7 @@ extension AppSettings {
     }
 
     // Match the original sidebar order, independent of the old settings toggle order.
-    static let defaultSidebarSectionOrder: [SidebarSection] = [.libraries, .pinned, .cloud, .drives, .tree, .tags]
+    static let defaultSidebarSectionOrder: [SidebarSection] = [.libraries, .pinned, .panePairs, .cloud, .drives, .tree, .tags]
 
     static func normalizedSidebarSectionOrder(_ saved: [String]) -> [SidebarSection] {
         var seen = Set<SidebarSection>()

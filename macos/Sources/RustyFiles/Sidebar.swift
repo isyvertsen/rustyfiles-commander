@@ -6,7 +6,7 @@ import AppKit
 /// background of its own: the window's glass shows.
 @MainActor
 final class SidebarView: FlippedView {
-    enum Kind { case home, place, pinned, cloud, drive, tag, tree, downloads, trash, settings, header }
+    enum Kind { case home, place, pinned, panePair, cloud, drive, tag, tree, downloads, trash, settings, header }
 
     struct Item {
         let kind: Kind
@@ -27,6 +27,9 @@ final class SidebarView: FlippedView {
         var space: String? = nil
         /// A drive that can be ejected: an eject button at the end of its row (Windows issue 406).
         var ejectable = false
+        /// Two folders opened side by side, and the keys that do it.
+        var pair: PanePair? = nil
+        var keys: String? = nil
     }
 
     /// A USB stick, a disc, a disk image, a server: what macOS can eject.
@@ -94,6 +97,7 @@ final class SidebarView: FlippedView {
 
     var onSelect: ((Item) -> Void)?
     var onEject: ((URL) -> Void)?
+    var onNewPanePair: (() -> Void)?
 
     private static let ejectStateChanged = Notification.Name("rfSidebarEjectStateChanged")
     private static var ejecting: Set<String> = []
@@ -181,7 +185,9 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func settingsChanged(_ note: Notification) {
-        if ["addons", "sidebarSectionOrder", "sidebarHidden", "sidebarFolded", "sidebarTree", "tagList", "hiddenPlaces", "sidebarDriveSpace", "compactSidebar", "sidebarTextPercent"].contains(AppSettings.changedKey(note)) { reload() }
+        if ["addons", "sidebarSectionOrder", "sidebarHidden", "sidebarFolded", "sidebarTree", "tagList", "hiddenPlaces", "sidebarDriveSpace", "compactSidebar", "sidebarTextPercent",
+            // the pairs, and what their keys are
+            "panePairs", "shortcuts", "import"].contains(AppSettings.changedKey(note)) { reload() }
     }
 
     @available(*, unavailable)
@@ -223,6 +229,14 @@ final class SidebarView: FlippedView {
             case .pinned:
                 addSection(.pinned, String(localized: "Pinned")) {
                     Pins.load().map { Item(kind: .pinned, title: fm.displayName(atPath: $0.path), icon: Self.placeIcon($0), url: $0) }
+                }
+            case .panePairs:
+                let pairs = PanePairs.all
+                if !pairs.isEmpty {
+                    addSection(.panePairs, section.title) {
+                        let keys = PanePairs.labels()
+                        return pairs.map { Item(kind: .panePair, title: $0.name, icon: "columns-2", url: nil, pair: $0, keys: keys[$0.shortcutID]) }
+                    }
                 }
             case .cloud:
                 let clouds = Self.cloudPlaces()
@@ -353,6 +367,9 @@ final class SidebarListView: HoverView {
     override func layout() {
         super.layout()
         let rows = rects()
+        // a pair's row has its name; which folders those are shows when the pointer rests on it
+        removeAllToolTips()
+        for (item, r) in zip(items, rows) where item.pair != nil { addToolTip(r, owner: self, userData: nil) }
         var active: Set<String> = []
         for (i, item) in items.enumerated() {
             guard item.ejectable, let url = item.url, SidebarView.isEjecting(url) else { continue }
@@ -374,6 +391,11 @@ final class SidebarListView: HoverView {
             ejectIndicators.removeValue(forKey: path)?.removeFromSuperview()
         }
     }
+
+    @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData: UnsafeMutableRawPointer?) -> String {
+        rowIndex(at: point).flatMap { items[$0].pair?.folders } ?? ""
+    }
+
     /// The list in the scroll view has a lens under its selected item; the bottom one draws
     /// the Fluent selection (fill and pill) itself.
     var hasLens = true
@@ -510,7 +532,7 @@ final class SidebarListView: HoverView {
     var selectedRect: NSRect? {
         guard hasLens else { return nil }
         let selected = owner?.selectedURL.map(SidebarView.norm)
-        return zip(items, rects()).first { $0.0.url.map(SidebarView.norm) == selected && $0.0.kind != .header }?.1
+        return zip(items, rects()).first { $0.0.url.map(SidebarView.norm) == selected && $0.0.url != nil && $0.0.kind != .header }?.1
     }
 
     private func rowIndex(at p: NSPoint) -> Int? {
@@ -566,7 +588,7 @@ final class SidebarListView: HoverView {
                 Draw.roundedRect(r, radius: hasLens && AppSettings.isGlass ? 14 : Metrics.radiusSmall, fill: p.hover)
             }
             // px_2, icon 16, gap_2, text_sm
-            let iconColor: NSColor = (item.kind == .home || item.kind == .place || item.kind == .pinned || item.kind == .cloud) ? p.accent : p.textSecondary
+            let iconColor: NSColor = (item.kind == .home || item.kind == .place || item.kind == .pinned || item.kind == .panePair || item.kind == .cloud) ? p.accent : p.textSecondary
             if item.kind == .tag {
                 let dot = NSRect(x: r.minX + 8 + 2, y: r.midY - 6, width: 12, height: 12)
                 if let c = item.color {
@@ -606,7 +628,13 @@ final class SidebarListView: HoverView {
                 }
                 continue
             }
-            Draw.text(item.title, in: NSRect(x: r.minX + 8 + 16 + 8, y: r.minY, width: r.width - 40 - ejectW, height: r.height), font: Self.itemFont, color: p.text)
+            var keysW: CGFloat = 0
+            if let keys = item.keys {
+                let w = ceil((keys as NSString).size(withAttributes: [.font: Metrics.textXs]).width)
+                Draw.text(keys, in: NSRect(x: r.maxX - 8 - w, y: r.minY, width: w + 1, height: r.height), font: Metrics.textXs, color: p.textTertiary)
+                keysW = w + 8
+            }
+            Draw.text(item.title, in: NSRect(x: r.minX + 8 + 16 + 8, y: r.minY, width: max(r.width - 40 - ejectW - keysW, 0), height: r.height), font: Self.itemFont, color: p.text)
         }
     }
 
@@ -683,11 +711,28 @@ final class SidebarListView: HoverView {
         return NSRect(x: r.minX + 4 + CGFloat(items[i].depth) * 14, y: r.midY - 6, width: 12, height: 12)
     }
 
+    /// A pane pair's own menu; its heading makes a new one.
+    private func pairMenu(_ item: SidebarView.Item) -> NSMenu? {
+        guard item.pair != nil || item.section == .panePairs else { return nil }
+        let b = MenuBuilder()
+        if let pair = item.pair {
+            b.add(String(localized: "Open"), "square-arrow-out-up-right") { [weak self] in self?.owner?.clicked(item) }
+            b.separator()
+            b.add(String(localized: "Edit…"), "pencil") { PanePairs.edit(pair.id) }
+            b.add(String(localized: "Shortcut…"), "keyboard") { PanePairs.changeShortcut(pair) }
+            b.add(String(localized: "Remove"), "trash") { PanePairs.remove(pair.id) }
+            b.separator()
+        }
+        b.add(String(localized: "New Pane Pair…"), "plus") { [weak self] in self?.owner?.onNewPanePair?() }
+        return b.done()
+    }
+
     /// A place that is a folder (pinned, a drive, Applications, Library) gets the Windows app's
     /// sidebar menu (workspace.rs): open here / in a new tab / in a new window, pin or unpin,
     /// copy the path, Terminal; a drive that can be ejected also offers Eject. Home, Trash and
     /// Settings have none, as on Windows.
     override func menu(for event: NSEvent) -> NSMenu? {
+        if let i = rowIndex(at: convert(event.locationInWindow, from: nil)), let menu = pairMenu(items[i]) { return menu }
         guard let i = index(at: convert(event.locationInWindow, from: nil)), let url = items[i].url, url.isFileURL,
             items[i].kind != .trash, let owner
         else { return nil }
