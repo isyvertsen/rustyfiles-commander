@@ -44,7 +44,7 @@ pub struct Archive {
     password: Option<String>,
     /// Every folder inside the archive (by its path, "" for the top) and what is directly in it.
     /// Folders the archive implies without storing them ("a/b/c.txt" alone) are made up here.
-    tree: BTreeMap<String, Vec<Entry>>,
+    pub(crate) tree: BTreeMap<String, Vec<Entry>>,
 }
 
 fn norm(p: &str) -> String {

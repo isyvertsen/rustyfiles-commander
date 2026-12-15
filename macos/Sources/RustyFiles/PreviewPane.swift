@@ -16,6 +16,14 @@ final class PreviewPane: FlippedView {
 
     private let visualBox = FlippedView()
     private var quickLook: QLPreviewView?
+    private let zoom = PreviewScrollView()
+    /// Markdown, HTML, tables and archives: text that wraps again as it grows (DocumentPreview).
+    private var document: DocumentPreview?
+    private var showsDocument = false
+    private let smaller = NSButton(title: "−", target: nil, action: nil)
+    private let reset = NSButton(title: "100%", target: nil, action: nil)
+    private let larger = NSButton(title: "+", target: nil, action: nil)
+    private static let controlsHeight: CGFloat = 32
     private let iconView = NSImageView()
     private let nameLabel = NSTextField(wrappingLabelWithString: "")
     private let rows = FlippedView()
@@ -38,6 +46,29 @@ final class PreviewPane: FlippedView {
         visualBox.layer?.masksToBounds = true
         iconView.imageScaling = .scaleProportionallyUpOrDown
         visualBox.addSubview(iconView)
+        zoom.drawsBackground = false
+        zoom.hasVerticalScroller = true
+        zoom.hasHorizontalScroller = true
+        zoom.autohidesScrollers = true
+        zoom.allowsMagnification = true
+        zoom.minMagnification = 1
+        zoom.maxMagnification = 6
+        visualBox.addSubview(zoom)
+        for button in [smaller, reset, larger] {
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.refusesFirstResponder = true
+            button.target = self
+            button.action = #selector(changeZoom(_:))
+            visualBox.addSubview(button)
+        }
+        smaller.toolTip = String(localized: "Zoom Out")
+        reset.toolTip = String(localized: "Reset Zoom")
+        larger.toolTip = String(localized: "Zoom In")
+        reset.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        zoom.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(updateZoom), name: NSView.boundsDidChangeNotification, object: zoom.contentView)
+        updateZoom()
         nameLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
         nameLabel.maximumNumberOfLines = 4
         nameLabel.isSelectable = true
@@ -93,8 +124,74 @@ final class PreviewPane: FlippedView {
         layoutContent()
     }
 
-    /// `p_3 gap_3`: the picture 232 high, the name, then the property rows.
+    @objc private func changeZoom(_ sender: NSButton) {
+        if showsDocument {
+            let current = DocumentPreview.textScale, steps = DocumentPreview.scales
+            DocumentPreview.textScale = sender === larger ? steps.first { $0 > current + 0.001 } ?? current
+                : sender === smaller ? steps.last { $0 < current - 0.001 } ?? current : 1
+            document?.applyScale()
+            return updateZoom()
+        }
+        let steps: [CGFloat] = [1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6]
+        let current = zoom.magnification
+        let scale: CGFloat
+        if sender === larger {
+            scale = steps.first { $0 > current + 0.001 } ?? zoom.maxMagnification
+        } else if sender === smaller {
+            scale = steps.last { $0 < current - 0.001 } ?? zoom.minMagnification
+        } else {
+            scale = 1
+        }
+        let clip = zoom.contentView
+        let visible = clip.bounds
+        // A short spreadsheet can be blank in the middle. Keep its first rows in view
+        // on the way to 200% unless the user has already panned away.
+        let top = clip.isFlipped ? visible.minY : clip.documentRect.maxY - visible.maxY
+        let keepStart = scale > current && scale <= 2 && abs(visible.minX) < 1 && abs(top) < 1 &&
+            ["xls", "xlsx", "ods"].contains(shown?.pathExtension.lowercased() ?? "")
+        zoom.setMagnification(scale, centeredAt: NSPoint(x: visible.midX, y: visible.midY))
+        if keepStart {
+            clip.scroll(to: NSPoint(x: 0, y: clip.isFlipped ? 0 : clip.documentRect.maxY - clip.bounds.height))
+            zoom.reflectScrolledClipView(clip)
+        }
+        updateZoom()
+    }
+
+    @objc private func updateZoom() {
+        let value = showsDocument ? DocumentPreview.textScale : zoom.magnification
+        let least = showsDocument ? DocumentPreview.scales.first! : zoom.minMagnification
+        let most = showsDocument ? DocumentPreview.scales.last! : zoom.maxMagnification
+        let title = "\(Int((value * 100).rounded()))%"
+        guard reset.title != title || smaller.isEnabled != (value > least) ||
+              larger.isEnabled != (value < most) else { return }
+        reset.title = title
+        zoom.window?.invalidateCursorRects(for: zoom)
+        smaller.isEnabled = value > least
+        larger.isEnabled = value < most
+    }
+
+    /// Keep the controls and properties outside the magnified document.
+    private func layoutPreview() {
+        let box = visualBox.bounds
+        let hide = !iconView.isHidden
+        zoom.isHidden = hide || showsDocument
+        document?.isHidden = hide || !showsDocument
+        for button in [smaller, reset, larger] { button.isHidden = hide }
+        guard !hide else { return }
+        let height = max(0, box.height - Self.controlsHeight)
+        zoom.frame = NSRect(x: 0, y: 0, width: box.width, height: height)
+        quickLook?.frame = zoom.bounds
+        document?.frame = zoom.frame
+        let side = min(32, max(0, floor((box.width - 60) / 2)))
+        let y = height + 5
+        reset.frame = NSRect(x: box.midX - 26, y: y, width: 52, height: 22)
+        smaller.frame = NSRect(x: reset.frame.minX - side - 4, y: y, width: side, height: 22)
+        larger.frame = NSRect(x: reset.frame.maxX + 4, y: y, width: side, height: 22)
+    }
+
+    /// Measure the name and properties first so Quick Look can use the remaining height.
     private func layoutContent() {
+        defer { layoutPreview() }
         let details = AppSettings.previewDetails
         nameLabel.isHidden = !details
         rows.isHidden = !details
@@ -102,7 +199,6 @@ final class PreviewPane: FlippedView {
             // only the picture, as large as the pane
             let w = scroll.contentSize.width, h = scroll.contentSize.height
             visualBox.frame = NSRect(x: 12, y: 12, width: w - 24, height: h - 24)
-            quickLook?.frame = visualBox.bounds
             iconView.frame = NSRect(x: (w - 24 - 96) / 2, y: (h - 24 - 96) / 2, width: 96, height: 96)
             content.frame = NSRect(x: 0, y: 0, width: w, height: h)
             return
@@ -110,17 +206,18 @@ final class PreviewPane: FlippedView {
         if atBottom { return layoutWide() }
         let w = scroll.contentSize.width
         let inner = w - 24
-        var y: CGFloat = 12
-        let visualH: CGFloat = 232
-        visualBox.frame = NSRect(x: 12, y: y, width: inner, height: visualH)
-        quickLook?.frame = visualBox.bounds
-        iconView.frame = NSRect(x: (inner - 96) / 2, y: (visualH - 96) / 2, width: 96, height: 96)
-        y += visualH + 12
         nameLabel.preferredMaxLayoutWidth = inner
         let nh = nameLabel.sizeThatFits(NSSize(width: inner, height: 200)).height
+        let rh = layoutRows(width: inner)
+        // Four 12-point gaps. Keep a usable preview and scroll on a short window.
+        let available = scroll.contentSize.height - nh - rh - 4 * 12
+        let visualH: CGFloat = iconView.isHidden ? max(232 + Self.controlsHeight, available) : 232
+        var y: CGFloat = 12
+        visualBox.frame = NSRect(x: 12, y: y, width: inner, height: visualH)
+        iconView.frame = NSRect(x: (inner - 96) / 2, y: (visualH - 96) / 2, width: 96, height: 96)
+        y += visualH + 12
         nameLabel.frame = NSRect(x: 12, y: y, width: inner, height: nh)
         y += nh + 12
-        let rh = layoutRows(width: inner)
         rows.frame = NSRect(x: 12, y: y, width: inner, height: rh)
         y += rh + 12
         content.frame = NSRect(x: 0, y: 0, width: w, height: max(y, scroll.contentSize.height))
@@ -130,7 +227,6 @@ final class PreviewPane: FlippedView {
         let w = scroll.contentSize.width, h = scroll.contentSize.height
         let side = min(h - 24, 320, w * 0.4)
         visualBox.frame = NSRect(x: 12, y: 12, width: side, height: side)
-        quickLook?.frame = visualBox.bounds
         iconView.frame = NSRect(x: (side - 96) / 2, y: (side - 96) / 2, width: 96, height: 96)
         let x = 12 + side + 16, inner = w - x - 12
         nameLabel.preferredMaxLayoutWidth = inner
@@ -162,8 +258,12 @@ final class PreviewPane: FlippedView {
     func show(_ url: URL?) {
         guard url != shown || url == nil else { return }
         rememberPlace()
+        if zoom.magnification != 1 { zoom.magnification = 1 }
         shown = url
         generation += 1
+        showsDocument = false
+        document?.clear()
+        defer { updateZoom() }
         let none = url == nil
         scroll.isHidden = none
         empty.isHidden = !none
@@ -180,17 +280,12 @@ final class PreviewPane: FlippedView {
             quickLook?.isHidden = true
             iconView.isHidden = false
             iconView.image = NSWorkspace.shared.icon(forFile: url.path)
-        } else {
-            if quickLook == nil, let q = QLPreviewView(frame: visualBox.bounds, style: .compact) {
-                q.autostarts = false
-                q.shouldCloseWithWindow = false
-                visualBox.addSubview(q)
-                quickLook = q
-            }
-            quickLook?.isHidden = false
+        } else if DocumentPreview.handles(url) {
+            quickLook?.previewItem = nil
             iconView.isHidden = true
-            quickLook?.previewItem = url as NSURL
-            if let r = Self.resume, r.url == url { putBack(at: r.at, gen: generation, tries: 20) }
+            showDocument(url)
+        } else {
+            showQuickLook(url)
         }
         setProperties(Self.quickProperties(url, folder: folder))
         // the slow ones (folder contents, picture size, duration) come when they are known
@@ -205,6 +300,53 @@ final class PreviewPane: FlippedView {
             }
         }
         needsLayout = true
+    }
+
+    private func showDocument(_ url: URL) {
+        showsDocument = true
+        let view = document ?? DocumentPreview(frame: visualBox.bounds)
+        if document == nil {
+            document = view
+            visualBox.addSubview(view)
+        }
+        let gen = generation
+        // Listing an archive can take a while: one that is only passed on the way down the list is not read.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (isArchive(path: url.path) ? 0.2 : 0)) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, gen == self.generation else { return }
+                self.loadDocument(url, into: view, gen: gen)
+            }
+        }
+    }
+
+    private func loadDocument(_ url: URL, into view: DocumentPreview, gen: Int) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let page = DocumentPreview.page(for: url)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard gen == self.generation else { return }
+                    if let page { return view.show(page, at: url) }
+                    // too large, or not readable as text
+                    self.showsDocument = false
+                    self.showQuickLook(url)
+                    self.updateZoom()
+                    self.needsLayout = true
+                }
+            }
+        }
+    }
+
+    private func showQuickLook(_ url: URL) {
+        if quickLook == nil, let q = QLPreviewView(frame: visualBox.bounds, style: .compact) {
+            q.autostarts = false
+            q.shouldCloseWithWindow = false
+            zoom.documentView = q
+            quickLook = q
+        }
+        quickLook?.isHidden = false
+        iconView.isHidden = true
+        quickLook?.previewItem = url as NSURL
+        if let r = Self.resume, r.url == url { putBack(at: r.at, gen: generation, tries: 20) }
     }
 
     /// Quick Look's player, when the shown item is a sound or a video it has loaded.
@@ -366,6 +508,42 @@ final class PreviewPane: FlippedView {
         }
         return out
     }
+}
+
+/// Let Quick Look handle its own controls at normal size. Once enlarged, dragging
+/// and scrolling move the viewport, including over a remote Quick Look preview.
+@MainActor
+private final class PreviewScrollView: NSScrollView {
+    private var dragStart: (point: NSPoint, origin: NSPoint)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if let hit, hit.isDescendant(of: contentView),
+           magnification > 1 || NSApp.currentEvent?.type == .magnify { return self }
+        return hit
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if magnification > 1 { addCursorRect(contentView.frame, cursor: .openHand) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        dragStart = (convert(event.locationInWindow, from: nil), contentView.bounds.origin)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = dragStart else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        var rect = contentView.bounds
+        rect.origin.x = start.origin.x - (point.x - start.point.x) / magnification
+        let dy = (point.y - start.point.y) / magnification
+        rect.origin.y = start.origin.y + (isFlipped == contentView.isFlipped ? -dy : dy)
+        contentView.scroll(to: contentView.constrainBoundsRect(rect).origin)
+        reflectScrolledClipView(contentView)
+    }
+
+    override func mouseUp(with event: NSEvent) { dragStart = nil }
 }
 
 /// The pane's left edge: drag to resize (the pane grows to the left).

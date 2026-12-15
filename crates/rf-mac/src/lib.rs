@@ -24,6 +24,8 @@ mod rename;
 mod diskusage;
 mod updates;
 mod namequery;
+mod preview;
+pub use preview::{ArchiveWords, preview_archive, preview_page};
 pub use archive::{Archive, ArchiveError, ArchiveFormat, can_make_rar, compress, is_archive, smart_extract_target};
 pub use ferry::{
     Ferry, FerryConfig, FerryError, FerryEstimate, FerryLink, FerryListener, FerryOffer, FerryPeer, FerryResult, FerrySpeed, FerryStatus,
