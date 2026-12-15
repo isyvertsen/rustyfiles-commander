@@ -168,7 +168,7 @@ extension SettingsContent {
 /// and put on the menus whenever they are built.
 @MainActor
 enum Shortcuts {
-    private static let key = "shortcuts"
+    private static var key: String { Commander.enabled ? "commanderShortcuts" : "shortcuts" }
     static let modifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
 
     static weak var activeRecorder: ShortcutRecorder?
@@ -448,6 +448,11 @@ extension SettingsContent {
         }
         flush()
         return [
+            .card(
+                title: "Total Commander",
+                detail: String(localized: "F3–F8 use the buttons below the list: F5 copies and F6 moves to the other pane. Tab switches panes. Space or Insert marks files. This profile saves its shortcuts separately."),
+                icon: "keyboard",
+                control: .toggle(get: { Commander.enabled }, set: { Commander.enabled = $0 })),
             PanePairs.settingsRow(),
             .card(
                 title: String(localized: "Keyboard shortcuts"),

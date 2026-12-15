@@ -184,6 +184,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private let bookmarksBar = BookmarksBar()
     /// A star or coffee question at the bottom, now and then (Support).
     private let supportStrip = SupportStrip()
+    private let commanderBar = CommanderBar()
     private let leftPath = PanePathStrip(), rightPath = PanePathStrip()
     private var lastPaneArea: NSRect = .zero
     /// The left pane's share of a dual pane's width, kept across starts (0.5: half each).
@@ -256,7 +257,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         window.contentView = frame
         applyMaterial()
         applyScale()
-        [sidebar, handle, leftList.card, rightList.card, leftPath, rightPath, paneDivider, navBar, bookmarksBar, supportStrip, titleBar].forEach(root.addSubview)
+        [sidebar, handle, leftList.card, rightList.card, leftPath, rightPath, paneDivider, navBar, bookmarksBar, supportStrip, commanderBar, titleBar].forEach(root.addSubview)
+        commanderBar.configure(for: self)
         bookmarksBar.onOpen = { [weak self] url, newTab in
             if newTab { self?.openTab(url) } else { self?.navigate(to: url) }
         }
@@ -287,7 +289,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: .rfSettingsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foldersChanged(_:)), name: .rfFoldersChanged, object: nil)
 
-        tabs = [BrowserTab(url: url)]
+        tabs = [BrowserTab(url: Commander.startFolder(url))]
         tab.selection = name.map { [$0] } ?? []
         load(tab)
         refreshTabs()
@@ -315,8 +317,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         let sw = sidebarShown ? sidebarWidth : 0
         sidebar.isHidden = !sidebarShown
         handle.isHidden = !sidebarShown
-        sidebar.frame = NSRect(x: 0, y: top, width: sw, height: b.height - top)
-        handle.frame = NSRect(x: sw - 3, y: top, width: 6, height: b.height - top)
+        let keys: CGFloat = Commander.enabled && !tabs.isEmpty && !tab.isSettings && !tab.isDownloads ? 30 : 0
+        sidebar.frame = NSRect(x: 0, y: top, width: sw, height: b.height - top - keys)
+        handle.frame = NSRect(x: sw - 3, y: top, width: 6, height: b.height - top - keys)
         // no sidebar: the card keeps the 8 px margin on the left too
         let left = sidebarShown ? sw : 8
         // the star / coffee strip, when one is due, across the bottom under the cards
@@ -324,7 +327,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         let strip: CGFloat = supportStrip.kind == nil ? 0 : SupportStrip.height
         supportStrip.isHidden = strip == 0
         supportStrip.frame = NSRect(x: sw, y: b.height - strip, width: b.width - sw, height: strip)
-        let area = NSRect(x: left, y: top, width: b.width - left - Metrics.cardRightMargin, height: b.height - top - Metrics.bottomSpacer - strip)
+        commanderBar.isHidden = keys == 0
+        commanderBar.frame = NSRect(x: 8, y: b.height - strip - keys, width: b.width - 16, height: keys)
+        let area = NSRect(x: left, y: top, width: b.width - left - Metrics.cardRightMargin, height: b.height - top - Metrics.bottomSpacer - strip - keys)
         rightList.card.isHidden = !dual
         paneDivider.isHidden = !dual
         let paths = dual && AppSettings.dualPanePaths
@@ -342,8 +347,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             if paths, let r = tabs[active].right {
                 leftPath.text = Self.paneTitle(tabs[active])
                 rightPath.text = Self.paneTitle(r)
-                leftPath.active = !rightActive
-                rightPath.active = rightActive
             }
             paneDivider.frame = NSRect(x: area.minX, y: area.minY + h, width: area.width, height: 6)
             lastPaneArea = area
@@ -359,16 +362,20 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             if paths, let r = tabs[active].right {
                 leftPath.text = Self.paneTitle(tabs[active])
                 rightPath.text = Self.paneTitle(r)
-                leftPath.active = !rightActive
-                rightPath.active = rightActive
             }
             paneDivider.frame = NSRect(x: area.minX + w, y: area.minY, width: 6, height: area.height)
             lastPaneArea = area
         } else {
             leftList.card.frame = area
         }
+        updatePaneIndicators()
+    }
+
+    private func updatePaneIndicators() {
         leftList.card.isActivePane = dual && !rightActive
         rightList.card.isActivePane = dual && rightActive
+        leftPath.active = dual && !rightActive
+        rightPath.active = dual && rightActive
     }
 
     /// The interface scale; a bigger one takes the taller title bar, so the window buttons
@@ -397,6 +404,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// lenses find their places again, or go, when the material changed).
     @objc private func settingsChanged(_ note: Notification) {
         let key = AppSettings.changedKey(note)
+        if [Commander.key, "shortcuts", "import"].contains(key) {
+            commanderBar.configure(for: self)
+            commanderBar.update(for: self)
+        }
         if key == "material" || key == "theme" { applyMaterial() }
         if key == "interfacePercent" { applyScale() }
         if key == "tabPath" || key == "tabCloseButtons" || key == "tabsFitNames" || key == "tabTerminal" { refreshTabs() }
@@ -566,8 +577,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         l.onShowInFolder = { [weak self] url in self?.openTab(url.deletingLastPathComponent(), activate: true, selecting: url.lastPathComponent) }
         l.onOpenInNewWindow = { url in AppDelegate.shared.openWindow(at: url) }
         l.onRefresh = pane { $0.refresh(nil) }
+        l.onSwitchPane = { [weak self] in self?.switchPane(nil) }
         l.onToggleDualPane = { [weak self] in self?.toggleDualPane(nil) }
         l.isDualPane = { [weak self] in self?.isDualPane ?? false }
+        l.addComparisons = { [weak self] menu, urls, index in
+            self?.addComparisons(to: menu, urls: urls, index: index)
+        }
         l.onGoUp = pane { $0.goUp(nil) }
         l.onTypeToFilter = { [weak self] text in
             guard let self else { return }
@@ -592,8 +607,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             return back ? !t.back.isEmpty : !t.forward.isEmpty
         }
         l.onChange = { [weak self, weak l] in
-            guard let self, let l, self.list === l else { return }
-            self.updateChrome()
+            guard let self, let l else { return }
+            if self.list === l { self.updateChrome() }
+            else { self.commanderBar.update(for: self) }
         }
         l.onError = { [weak self] text in self?.showError(text) }
         l.onReload = { names, rename in pane { $0.reload(selecting: names, rename: rename) }() }
@@ -612,11 +628,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         guard dual, right != rightActive else { return }
         navBar.omnibar.end()
         rightActive = right
+        // Focus can change without resizing either card. Paint the new border before the next layout.
+        updatePaneIndicators()
         watch()
         updateChrome()
-        root.needsLayout = true
-        leftList.card.needsDisplay = true
-        rightList.card.needsDisplay = true
     }
 
     /// View › Dual Pane: a second folder beside the first in this tab (the same folder to
@@ -760,7 +775,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         saveTabState()
         // General › A new tab opens: Home, or the folder of the tab it opens from
         let here = tab.isPage ? BrowserTab.homeURL : tab.url
-        let t = BrowserTab(url: AppSettings.newTabOpens == "current" ? here : BrowserTab.homeURL)
+        let t = BrowserTab(url: Commander.startFolder(AppSettings.newTabOpens == "current" ? here : BrowserTab.homeURL))
         tabs.insert(t, at: active + 1)
         active += 1
         navBar.omnibar.end()
@@ -858,7 +873,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         for (i, address) in w.tabs.enumerated() {
             guard let url = Sessions.url(address) else { continue }
             if i == w.active { front = restored.count }
-            let t = BrowserTab(url: url)
+            let t = BrowserTab(url: Commander.startFolder(url))
             if let d = w.details, d.indices.contains(i) {
                 let d = d[i]
                 t.back = d.back.compactMap(Sessions.place)
@@ -893,7 +908,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         let urls = addresses.compactMap(Sessions.url)
         guard !urls.isEmpty else { return }
         tabs.forEach { $0.stopDiskScansInBothPanes() }
-        tabs = urls.map { BrowserTab(url: $0) }
+        tabs = urls.map { BrowserTab(url: Commander.startFolder($0)) }
         active = min(max(a, 0), tabs.count - 1)
         load(tab)
         refreshTabs()
@@ -1514,6 +1529,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     private func updateChrome() {
+        if Commander.enabled {
+            commanderBar.update(for: self)
+            if commanderBar.isHidden != (tab.isSettings || tab.isDownloads) { root.needsLayout = true }
+        }
         if dual && AppSettings.dualPanePaths { root.needsLayout = true }
         navBar.back.isEnabled = !tab.back.isEmpty
         navBar.forward.isEnabled = !tab.forward.isEmpty
@@ -1725,8 +1744,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func copyToOtherPane(_ sender: Any?) { toOtherPane(.copy) }
     @objc func moveToOtherPane(_ sender: Any?) { toOtherPane(.move) }
     private func toOtherPane(_ kind: Transfer.Kind) {
-        guard let dest = otherPaneURL else { return }
-        list.transfer(list.selectedURLs, into: dest, kind: kind, selectHere: false)
+        guard let dest = otherPaneURL, list.archiveIsNil else { return }
+        let urls = list.selectedURLs
+        guard !urls.isEmpty else { return }
+        list.transfer(urls, into: dest, kind: kind, selectHere: false)
     }
 
     /// F6: the keyboard goes to the other pane.
@@ -1734,9 +1755,46 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         guard dual else { return }
         (rightActive ? leftList : rightList).focus()
     }
+    func commanderCanPerform(_ action: Selector?) -> Bool {
+        guard list.folder != nil else { return false }
+        let selected = !list.selectedRows.isEmpty
+        switch action {
+        case #selector(editFile(_:)):
+            guard list.archiveIsNil, list.selectedRows.count == 1, let row = list.selectedRows.first else { return false }
+            return list.folder?.item(row: UInt32(row))?.isDir == false
+        case #selector(copyToOtherPane(_:)), #selector(moveToOtherPane(_:)):
+            return selected && list.archiveIsNil && otherPaneURL != nil
+        case #selector(newFolder(_:)): return list.commandBar.new.isEnabled && !list.commandBar.trashMode
+        case #selector(moveToTrash(_:)): return list.commandBar.delete.isEnabled
+        case #selector(toggleQuickLook(_:)): return selected
+        default: return false
+        }
+    }
+
+    @objc func editFile(_ sender: Any?) {
+        guard commanderCanPerform(#selector(editFile(_:))), let url = list.selectedURLs.first else { return }
+        let chosen = AppSettings.editorApp
+        Task {
+            let editor = await Task.detached {
+                Editors.resolve(chosen) ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit")
+            }.value
+            guard let editor else { NSSound.beep(); return }
+            NSWorkspace.shared.open([url], withApplicationAt: editor, configuration: .init()) { _, error in
+                if let error { DispatchQueue.main.async { NSApp.presentError(error) } }
+            }
+        }
+    }
     @objc func rename(_ sender: Any?) { list.beginRename() }
     @objc func moveToTrash(_ sender: Any?) { list.trashSelected() }
     @objc func toggleQuickLook(_ sender: Any?) { list.toggleQuickLook() }
+    @objc func commanderName(_ sender: Any?) { list.commanderSort(.name) }
+    @objc func commanderExtension(_ sender: Any?) { list.commanderSort(.type) }
+    @objc func commanderDate(_ sender: Any?) { list.commanderSort(.modified) }
+    @objc func commanderSize(_ sender: Any?) { list.commanderSort(.size) }
+    @objc func commanderUnsorted(_ sender: Any?) { list.commanderSort(.unsorted) }
+    @objc func refreshActivePane(_ sender: Any?) { refresh(sender) }
+    @objc func directoryHotlist(_ sender: Any?) { bookmarksBar.showHotlist(in: list.card) }
+
     @objc func showDetails(_ sender: Any?) { list.setViewMode(.details) }
     @objc func showTiles(_ sender: Any?) { list.setViewMode(.tiles) }
     @objc func showCards(_ sender: Any?) { list.setViewMode(.cards) }
@@ -1759,6 +1817,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(commanderName(_:)), #selector(commanderExtension(_:)), #selector(commanderDate(_:)),
+             #selector(commanderSize(_:)), #selector(commanderUnsorted(_:)):
+            return list.folder != nil && !tab.isPage
+        case #selector(compareSelectedFiles(_:)): return comparisonFiles(acrossPanes: false) != nil
+        case #selector(comparePaneFiles(_:)): return comparisonFiles(acrossPanes: true) != nil
+        case #selector(comparePaneFolders(_:)): return canCompareFolders
+        default: break
+        }
+        if Commander.enabled, Commander.buttons.contains(where: { $0.0 == item.action }) {
+            return commanderCanPerform(item.action)
+        }
         let selected = !list.selectedNames.isEmpty
         switch item.action {
         case #selector(goBack(_:)): return !tab.back.isEmpty

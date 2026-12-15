@@ -93,7 +93,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     var ascending = !AppSettings.descending
     var foldersFirst = AppSettings.foldersFirst
     /// Settings › Layout › Group by (or the folder's own, when each folder keeps its layout).
-    var groupBy = AppSettings.groupBy
+    var groupBy = AppSettings.groupBy {
+        didSet {
+            if groupBy != .none && sortKey == .unsorted {
+                sortKey = AppSettings.sortKey
+                ascending = !AppSettings.descending
+            }
+        }
+    }
     /// The groups folded (by title), how many items each group has, and the rows that stand
     /// for a folded group (its header alone).
     var collapsedGroups: Set<String> = []
@@ -407,6 +414,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     private func layoutCard() {
+        defer { if markCursor != nil { drawMarkCursor() } }
         var b = card.bounds
         // the pane takes the right of the card, under the command bar, beside the list and its
         // status bar; it never leaves the list less than 320 wide
@@ -680,6 +688,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     private func reloadItems() {
+        clearMarkCursor()
         Self.volumeUsedCache.removeAll()
         computeGroups()
         listWidths = nil
@@ -839,6 +848,12 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     /// A setting changed (`key` as in AppSettings).
     func apply(settingKey key: String) {
+        if key == Commander.key || key == "import" {
+            clearMarkCursor()
+            if !Commander.enabled && sortKey == .unsorted {
+                sort(by: AppSettings.sortKey, ascending: !AppSettings.descending)
+            }
+        }
         switch key {
         case "sortKey", "descending":
             sort(by: AppSettings.sortKey, ascending: !AppSettings.descending)
@@ -850,7 +865,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         case "packageExtensions":
             if folder != nil { reloadItems() }
             for column in millerLeft + [millerNext] { column.documentView?.needsDisplay = true }
-        case "hoverDetails", "alternatingRows", "autoFolderSizes", "folderSizesAtDriveTop", "folderSizesOnNetwork":
+        case "theme", "hoverDetails", "alternatingRows", "autoFolderSizes", "folderSizesAtDriveTop", "folderSizesOnNetwork":
             if folder != nil { reloadItems() }
             placeListLens(animated: false)
         case "tileNameLines", "videoBadge":
@@ -1062,6 +1077,13 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         selectionChanged()
     }
 
+    func commanderSort(_ col: ListColumn) {
+        guard folder != nil else { return }
+        // These commands order the whole pane, even if its previous view had groups.
+        groupBy = .none
+        sort(by: col, ascending: col == .unsorted ? true : nil)
+    }
+
     func sort(by col: ListColumn, ascending asc: Bool? = nil) {
         if let asc {
             sortKey = col
@@ -1120,13 +1142,27 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         listLens.move(to: box, animated: animated && !table.inLiveResize)
     }
 
+    // A sort, navigation or a new selection must invalidate pending comparison results.
+    private(set) var comparisonRevision = 0
+
+    func selectDifferences(_ changes: PaneDifferences) {
+        selectRows(changes.rows, scrollToFirst: true)
+        selectionChanged()
+        status.selection = changes.summary
+    }
+
     private func selectionChanged() {
+        comparisonRevision &+= 1
+        if !marking { clearMarkCursor() }
         cancelClickRename()
         // Details and the active column share the same table and name cells.
-        if AppSettings.selectionBoxes, !viewMode.isGrid {
+        let palette = Palette.of(table)
+        if !viewMode.isGrid && (AppSettings.selectionBoxes || palette.isCommander) {
             let sel = table.selectedRowIndexes
-            table.enumerateAvailableRowViews { _, row in
-                (self.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NameCellView)?.checked = sel.contains(row)
+            table.enumerateAvailableRowViews { rowView, row in
+                guard let cell = rowView.view(atColumn: 0) as? NameCellView else { return }
+                cell.checked = sel.contains(row)
+                if palette.isCommander { cell.textField?.textColor = palette.fileName(selected: cell.checked) }
             }
         }
         placeListLens(animated: true)
@@ -1271,7 +1307,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                 let i = NSMenuItem(title: title, action: #selector(self.sortDirection(_:)), keyEquivalent: "")
                 i.target = self
                 i.tag = asc ? 1 : 0
-                i.state = self.ascending == asc ? .on : .off
+                i.state = self.sortKey != .unsorted && self.ascending == asc ? .on : .off
                 m.addItem(i)
             }
             m.addItem(.separator())
@@ -1923,6 +1959,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     var onOpenInNewWindow: ((URL) -> Void)?
     var onRefresh: (() -> Void)?
     /// The command bar's dual pane button: the window splits or joins, and says whether it is split.
+    var onSwitchPane: (() -> Void)?
     var onToggleDualPane: (() -> Void)?
     var isDualPane: (() -> Bool)?
 
@@ -1955,10 +1992,12 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         return b.done()
     }
 
-    func contextMenu() -> NSMenu {
+    var addComparisons: ((MenuBuilder, [URL], Int) -> Void)?
+
+    func contextMenu(clickedRow: Int? = nil) -> NSMenu {
         if card.blocksFileInteraction { return NSMenu() }
         if let archive { return archiveMenu(archive) }
-        return selectedRows.isEmpty ? backgroundMenu() : itemsMenu()
+        return selectedRows.isEmpty ? backgroundMenu() : itemsMenu(clickedRow: clickedRow)
     }
 
     /// Right-click on items (`items_menu`): the quick row, then open, the items' own commands,
@@ -2063,7 +2102,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         return menu
     }
 
-    private func itemsMenu() -> NSMenu {
+    private func itemsMenu(clickedRow: Int?) -> NSMenu {
         if TrashBin.contains(url) { return trashItemsMenu(selectedURLs) }
         let b = MenuBuilder()
         guard let folder else { return b.done() }
@@ -2091,6 +2130,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         ])
 
         b.add(String(localized: "Open"), "square-arrow-out-up-right", key: "\r", mods: []) { [weak self] in self?.openSelected() }
+        if Commander.enabled, !urls.isEmpty, urls.count == selectedRows.count, items.count == urls.count, !items.contains(where: { $0.isDir }) {
+            let index = clickedRow.map { selectedRows.count(in: 0..<$0) } ?? 0
+            addComparisons?(b, urls, index)
+        }
         if let u = selectedPackageURL {
             b.add(String(localized: "Show Package Contents"), "folder-open") { [weak self] in self?.onOpenFolder?(u) }
         }
@@ -2297,11 +2340,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                 }
             }
             m.separator()
-            m.add(String(localized: "Ascending"), checked: ascending) { [weak self] in
+            m.add(String(localized: "Ascending"), checked: sortKey != .unsorted && ascending) { [weak self] in
                 guard let self else { return }
                 self.sort(by: self.sortKey, ascending: true)
             }
-            m.add(String(localized: "Descending"), checked: !ascending) { [weak self] in
+            m.add(String(localized: "Descending"), checked: sortKey != .unsorted && !ascending) { [weak self] in
                 guard let self else { return }
                 self.sort(by: self.sortKey, ascending: false)
             }
@@ -2428,7 +2471,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             cell.showsBox = AppSettings.selectionBoxes
             cell.checked = tableView.selectedRowIndexes.contains(row)
             cell.textField?.stringValue = display.name(item)
-            cell.textField?.textColor = Palette.of(tableView).text
+            cell.textField?.textColor = Palette.of(tableView).fileName(selected: cell.checked)
             if renaming?.row != row, let f = cell.textField { Self.plainLabel(f) }
             cell.imageView?.image = display.icon(item, path: folder.childPath(row: UInt32(row)) ?? "")
             cell.alphaValue = faded(item, row: row) ? 0.5 : 1
@@ -2491,7 +2534,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             } else {
                 cell.text = item.isDir ? "" : display.size(item)
             }
-        case .name: break
+        case .name, .unsorted: break
         }
         return cell
     }
@@ -2699,6 +2742,70 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     // MARK: keys (shared by the table and the grid)
 
+    // Keep the marked files in AppKit's selection so copy, move and trash use exactly those
+    // files. Only the outline moves on to the next item.
+    private var markCursor: Int?
+    private var marking = false
+    private let outline = CommanderOutline()
+
+    private func clearMarkCursor() {
+        guard markCursor != nil else { return }
+        markCursor = nil
+        outline.removeFromSuperview()
+    }
+
+    private func drawMarkCursor() {
+        guard let row = markCursor, let folder, row < Int(folder.count()) else { return }
+        let document: NSView = viewMode.isGrid ? tiles : table
+        let box: NSRect
+        if viewMode.isGrid {
+            guard let attrs = tileLayout.layoutAttributesForItem(at: gridPath(row)) else { return }
+            box = attrs.frame
+        } else {
+            box = table.rect(ofRow: row).intersection(NSRect(x: table.visibleRect.minX, y: 0, width: table.visibleRect.width, height: table.bounds.height))
+        }
+        if outline.superview !== document { document.addSubview(outline) }
+        outline.frame = box.insetBy(dx: 1, dy: 1)
+    }
+
+    private func commanderKey(_ chars: String, _ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(Shortcuts.modifiers)
+        if modifiers == .control, chars == String(UnicodeScalar(NSPageUpFunctionKey)!) { onGoUp?(); return true }
+        guard modifiers.isEmpty else { return false }
+        if chars == "\u{7f}" { onGoUp?(); return true }
+        if chars == "\t", isDualPane?() == true { onSwitchPane?(); return true }
+        guard let folder, !pageShown, let code = chars.unicodeScalars.first.map({ Int($0.value) }) else { return false }
+        let toggle = chars == " " || code == NSInsertFunctionKey || event.keyCode == 114
+        let arrow = code == NSUpArrowFunctionKey || code == NSDownArrowFunctionKey
+        if code == 27, markCursor != nil {
+            selectRows([], scrollToFirst: false)
+            selectionChanged()
+            return true
+        }
+        guard toggle || (arrow && markCursor != nil) else { return false }
+        let count = Int(folder.count())
+        var rows = selectedRows
+        guard let row = markCursor ?? rows.first ?? (0..<count).first(where: { !foldedRows.contains($0) }),
+              row < count else { return true }
+        if toggle {
+            if event.isARepeat { return true }
+            // A single highlight from a click or an arrow is the initial cursor.
+            if markCursor == nil && rows.count == 1 { rows.removeAll() }
+            if rows.contains(row) { rows.remove(row) } else { rows.insert(row) }
+            marking = true
+            selectRows(rows, scrollToFirst: false)
+            selectionChanged()
+            marking = false
+        }
+        let step = code == NSUpArrowFunctionKey ? -1 : 1
+        var next = row + step
+        while next >= 0 && next < count && foldedRows.contains(next) { next += step }
+        markCursor = (0..<count).contains(next) ? next : row
+        drawMarkCursor()
+        outline.scrollToVisible(outline.bounds)
+        return true
+    }
+
     /// Space toggles Quick Look, Enter opens, F2 renames, Backspace goes back and ⌘⌫ / Delete
     /// moves to the Trash, as in the Windows app (on a Mac keyboard). False: not ours.
     func handleKey(_ event: NSEvent) -> Bool {
@@ -2709,10 +2816,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         cancelClickRename()
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers ?? ""
+        if Commander.enabled && commanderKey(chars, event) { return true }
         switch (chars, mods) {
         case (" ", []): toggleQuickLook()
         case ("\r", []), ("\u{3}", []): openSelected()
-        case (String(Character(UnicodeScalar(NSF2FunctionKey)!)), _): beginRename()
+        case (String(Character(UnicodeScalar(NSF2FunctionKey)!)), _) where !Commander.enabled: beginRename()
         case ("\u{7f}", []): onBack?()
         // Columns: → goes into the selected folder, ← back out to the parent
         case (String(Character(UnicodeScalar(NSRightArrowFunctionKey)!)), _) where viewMode == .columns && millerNext.dir != nil:
@@ -2883,7 +2991,6 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             tile.facts.stringValue = facts.joined(separator: "\n")
             tile.facts.textColor = Palette.of(collectionView).textSecondary
         }
-        tile.label.textColor = Palette.of(collectionView).text
         tile.isVideo = !entry.isDir && (UTType(filenameExtension: (entry.name as NSString).pathExtension)?.conforms(to: .movie) ?? false)
         tile.alphaValue = entry.hidden || Clipboard.isCut(path) ? 0.6 : 1
         tile.isSelected = item.isSelected
@@ -3134,6 +3241,7 @@ extension FileListController {
     /// Sorts the folder; a grouping sorts by what it groups by (folders stay first only where
     /// that keeps the groups whole), and inside each group by the column the user picked.
     func arrange(_ folder: Folder) {
+        comparisonRevision &+= 1
         let column = groupBy.column?.sort ?? sortKey.sort
         let first = [.date, .name].contains(groupBy) ? false : foldersFirst
         let asc = groupBy == .date ? false : (groupBy == .none ? ascending : (groupBy.column == sortKey ? ascending : groupBy.column?.startsAscending ?? true))
@@ -3285,8 +3393,9 @@ extension FileListController {
             viewMode = mode
             applyViewModeQuietly()
         }
-        sortKey = l?.sort ?? AppSettings.sortKey
-        ascending = l?.ascending ?? !AppSettings.descending
+        let useDefault = l?.sort == .unsorted && !Commander.enabled
+        sortKey = useDefault ? AppSettings.sortKey : (l?.sort ?? AppSettings.sortKey)
+        ascending = useDefault ? !AppSettings.descending : (l?.ascending ?? !AppSettings.descending)
         groupBy = l?.group ?? AppSettings.groupBy
     }
 

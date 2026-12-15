@@ -26,6 +26,7 @@ enum MainMenu {
             NSApp.helpMenu = help
         }
         // Settings › Keyboard shortcuts
+        if Commander.enabled { Commander.apply(to: bar) }
         Shortcuts.apply(bar)
         return bar
     }
@@ -74,6 +75,13 @@ enum MainMenu {
         m.addItem(item(String(localized: "Open"), #selector(W.openSelection(_:)), key(NSDownArrowFunctionKey)))
         m.addItem(item(String(localized: "Show Package Contents"), #selector(W.showPackageContents(_:))))
         m.addItem(item(String(localized: "Quick Look"), #selector(W.toggleQuickLook(_:)), "y"))
+        if Commander.enabled {
+            m.addItem(item(String(localized: "Edit in Text Editor"), #selector(W.editFile(_:))))
+            m.addItem(.separator())
+            m.addItem(item(String(localized: "Compare Selected Files in VS Code"), #selector(W.compareSelectedFiles(_:)), key(NSF3FunctionKey), [.control, .command]))
+            m.addItem(item(String(localized: "Compare One File from Each Pane in VS Code"), #selector(W.comparePaneFiles(_:)), key(NSF3FunctionKey), [.control, .shift, .command]))
+            m.addItem(item(String(localized: "Compare Folders in Both Panes"), #selector(W.comparePaneFolders(_:)), key(NSF2FunctionKey), .shift))
+        }
         m.addItem(.separator())
         m.addItem(item(String(localized: "Properties"), #selector(W.showProperties(_:)), "i"))
         m.addItem(.separator())
@@ -123,6 +131,15 @@ enum MainMenu {
         eq.allowsKeyEquivalentWhenHidden = true
         m.addItem(eq)
         m.addItem(.separator())
+        if Commander.enabled {
+            m.addItem(item(String(localized: "Sort by Name"), #selector(W.commanderName(_:)), key(NSF3FunctionKey), .control))
+            m.addItem(item(String(localized: "Sort by Extension"), #selector(W.commanderExtension(_:)), key(NSF4FunctionKey), .control))
+            m.addItem(item(String(localized: "Sort by Date Modified"), #selector(W.commanderDate(_:)), key(NSF5FunctionKey), .control))
+            m.addItem(item(String(localized: "Sort by Size"), #selector(W.commanderSize(_:)), key(NSF6FunctionKey), .control))
+            m.addItem(item(String(localized: "Unsorted"), #selector(W.commanderUnsorted(_:)), key(NSF7FunctionKey), .control))
+            m.addItem(.separator())
+            m.addItem(item(String(localized: "Refresh Active Pane"), #selector(W.refreshActivePane(_:)), key(NSF2FunctionKey), []))
+        }
         m.addItem(item(String(localized: "Show Hidden Files"), #selector(W.toggleHidden(_:)), ".", [.command, .shift]))
         m.addItem(item(String(localized: "Refresh"), #selector(W.refresh(_:)), "r"))
         m.addItem(item(String(localized: "Collapse / Expand All Groups"), #selector(W.toggleAllGroups(_:)), "g", [.control, .shift]))
@@ -152,6 +169,9 @@ enum MainMenu {
         m.addItem(item(String(localized: "Downloads"), #selector(W.goDownloads(_:)), "l", [.command, .option]))
         m.addItem(item(String(localized: "Applications"), #selector(W.goApplications(_:)), "a", [.command, .shift]))
         m.addItem(.separator())
+        if Commander.enabled {
+            m.addItem(item(String(localized: "Directory Hotlist"), #selector(W.directoryHotlist(_:)), "d", .control))
+        }
         m.addItem(submenu(PanePairs.menu()))
         m.addItem(item(String(localized: "History…"), #selector(W.showHistory(_:)), "y", [.command, .shift]))
         m.addItem(item(String(localized: "Recent Folders…"), #selector(W.showFolderHistory(_:)), "p"))

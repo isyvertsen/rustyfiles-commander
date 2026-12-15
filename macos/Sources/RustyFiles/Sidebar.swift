@@ -187,7 +187,7 @@ final class SidebarView: FlippedView {
     @objc private func settingsChanged(_ note: Notification) {
         if ["addons", "sidebarSectionOrder", "sidebarHidden", "sidebarFolded", "sidebarTree", "tagList", "hiddenPlaces", "sidebarDriveSpace", "compactSidebar", "sidebarTextPercent",
             // the pairs, and what their keys are
-            "panePairs", "shortcuts", "import"].contains(AppSettings.changedKey(note)) { reload() }
+            "panePairs", "shortcuts", "commanderShortcuts", Commander.key, "import"].contains(AppSettings.changedKey(note)) { reload() }
     }
 
     @available(*, unavailable)
@@ -845,8 +845,13 @@ final class PanePathStrip: FlippedView {
         let p = Palette.of(self)
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingHead
+        if p.isCommander {
+            Draw.roundedRect(bounds.insetBy(dx: 0, dy: 1), radius: 3, fill: active ? p.accent : p.divider)
+        }
+        let color = active ? (p.isCommander ? p.accentText : p.text) : p.textSecondary
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: Metrics.textXs, .foregroundColor: active ? p.text : p.textSecondary, .paragraphStyle: style,
+            .font: p.isCommander && active ? Metrics.textXsSemibold : Metrics.textXs,
+            .foregroundColor: color, .paragraphStyle: style,
         ]
         let h = (text as NSString).size(withAttributes: attrs).height
         (text as NSString).draw(in: NSRect(x: 12, y: (bounds.height - h) / 2, width: bounds.width - 24, height: h), withAttributes: attrs)

@@ -25,6 +25,11 @@ struct Palette {
     let selectionBorder: NSColor
     let tabActive: NSColor
     let danger: NSColor
+    var isCommander = false
+
+    func fileName(selected: Bool) -> NSColor {
+        isCommander && selected ? danger : text
+    }
 
     static func hex(_ v: UInt32, _ a: CGFloat = 1) -> NSColor {
         NSColor(
@@ -90,6 +95,15 @@ struct Palette {
 
     @MainActor
     private static func make(dark: Bool) -> Palette {
+        if AppSettings.theme == .commander {
+            return Palette(
+                dark: false, windowBg: hex(0xE5E7EB), contentBg: hex(0xFFFFFF), cardBg: hex(0xF5F6F8),
+                tileBg: hex(0xFFFFFF), tileHover: hex(0xE9F1FF), border: hex(0x9099AB), divider: hex(0xBBC2CD),
+                text: hex(0x0C1018), textSecondary: hex(0x283345), textTertiary: hex(0x485366),
+                accent: hex(0x003896), accentText: hex(0xFFFFFF), hover: hex(0x2466CC, 0.09),
+                pressed: hex(0x2466CC, 0.18), selection: hex(0xDFEAFF), selectionBorder: hex(0x003896),
+                tabActive: hex(0xFFFFFF), danger: hex(0xBA101A), isCommander: true)
+        }
         let accent = shadedAccent(dark: dark)
         let wash = AppSettings.washes(dark: dark)
         let material = AppSettings.material

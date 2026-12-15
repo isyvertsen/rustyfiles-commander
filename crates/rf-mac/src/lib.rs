@@ -62,12 +62,14 @@ pub enum SortColumn {
     Created,
     Size,
     Kind,
+    Unsorted,
 }
 
 impl From<SortColumn> for SortKey {
     fn from(c: SortColumn) -> Self {
         match c {
-            SortColumn::Name => SortKey::Name,
+            // Directory order bypasses the comparator in arrange.
+            SortColumn::Name | SortColumn::Unsorted => SortKey::Name,
             SortColumn::Modified => SortKey::Modified,
             SortColumn::Created => SortKey::Created,
             SortColumn::Size => SortKey::Size,
@@ -334,7 +336,9 @@ impl Folder {
                 None => spec.compare(ea, eb),
             }
         };
-        if small { idx.sort_unstable_by(cmp) } else { idx.par_sort_unstable_by(cmp) }
+        if column != SortColumn::Unsorted {
+            if small { idx.sort_unstable_by(cmp) } else { idx.par_sort_unstable_by(cmp) }
+        }
         *self.order.write().unwrap() = idx;
         // a re-arranged listing (a new folder, a re-sort, a filter) starts the type-ahead text
         // over: letters typed in the old order must not look anything up in the new one (issue 2347)
@@ -759,6 +763,23 @@ mod tests {
         f.arrange(SortColumn::Kind, true, false, false, String::new(), Some(SortColumn::Modified), true);
         let names: Vec<String> = (0..f.count()).map(|r| f.item(r).unwrap().name).collect();
         assert_eq!(names, ["a.dmg", "b.dmg", "c.docx", "d.docx"]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unsorted_restores_input_order_after_filtering() {
+        let d = tempfile_dir("unsorted");
+        let paths = ["z.txt", "skip.pdf", "a.txt"].map(|name| {
+            let path = d.join(name);
+            fs::write(&path, b"1").unwrap();
+            path.display().to_string()
+        });
+        let f = Folder::gathered("rustyfiles:search".into(), paths.into(), SortColumn::Name, true, true, false);
+        assert_eq!(f.child_path(0).unwrap(), d.join("a.txt").display().to_string());
+        f.arrange(SortColumn::Unsorted, true, true, false, "*.txt".into(), None, true);
+        assert_eq!(f.count(), 2);
+        assert_eq!(f.child_path(0).unwrap(), d.join("z.txt").display().to_string());
+        assert_eq!(f.child_path(1).unwrap(), d.join("a.txt").display().to_string());
         let _ = fs::remove_dir_all(&d);
     }
 

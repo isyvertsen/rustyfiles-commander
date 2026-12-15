@@ -126,7 +126,12 @@ final class TileView: HoverView, NSViewToolTipOwner {
             needsLayout = true
         }
     }
-    var isSelected = false { didSet { needsDisplay = true } }
+    var isSelected = false {
+        didSet {
+            label.textColor = Palette.of(self).fileName(selected: isSelected)
+            needsDisplay = true
+        }
+    }
     /// Appearance › Alternating row colors, in List: whether the tile stands on a shaded line.
     /// Asked when the tile draws, since the line a tile is on changes with the layout.
     var onStripedLine: (() -> Bool)?
@@ -411,7 +416,8 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
             selectionIndexPaths = []
             delegate?.collectionView?(self, didDeselectItemsAt: old)
         }
-        return list?.contextMenu()
+        guard let list else { return nil }
+        return list.contextMenu(clickedRow: at.map(list.gridRow))
     }
 
     // macOS's Services and Quick Actions (the Windows app's "Show more options") work on the
@@ -436,7 +442,7 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
         let p = Palette.of(self)
         for item in visibleItems() {
             guard let t = item as? TileItem else { continue }
-            t.tile.label.textColor = p.text
+            t.tile.label.textColor = p.fileName(selected: t.isSelected)
             t.tile.facts.textColor = p.textSecondary
             t.tile.needsDisplay = true
         }

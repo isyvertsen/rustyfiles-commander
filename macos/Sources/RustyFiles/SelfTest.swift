@@ -1,4 +1,5 @@
 import AppKit
+import Quartz
 
 /// Development aid (RF_SELFTEST): the file operation engine and its undo, run for real in a
 /// scratch folder, each step checked; prints PASS or FAIL lines and quits.
@@ -17,6 +18,503 @@ enum SelfTest {
         exit(failures == 0 ? 0 : 1)
     }
 
+    private static func commander(_ root: URL, folder: URL) {
+        let defaults = UserDefaults.standard
+        let saved = [Commander.key, "shortcuts", "commanderShortcuts", "theme"].map { ($0, defaults.object(forKey: $0)) }
+        Commander.enabled = false
+        let original = Shortcuts.commands().map { $0.combo }
+        let material = AppSettings.material, accent = AppSettings.accent
+        let previousTheme = AppSettings.theme
+        AppSettings.theme = .commander
+        let classic = Palette.of(NSView())
+        check(!Commander.enabled && classic.isCommander && !classic.dark && AppSettings.material == .solid,
+            "the Commander theme is opaque and independent of the shortcut profile")
+        check(Palette.contrastRatio(classic.accentText, over: classic.accent) >= 7 &&
+              Palette.contrastRatio(classic.textSecondary, over: classic.divider) >= 4.5,
+              "both pane paths have readable text")
+        check(Palette.contrastRatio(classic.fileName(selected: true), over: classic.selection) >= 4.5,
+              "marked names contrast with the row highlight")
+        Commander.enabled = true
+        Shortcuts.overrides = [:]
+        let commands = Shortcuts.commands()
+        typealias W = BrowserWindowController
+        func binding(_ action: Selector) -> String? {
+            commands.first { $0.selector == NSStringFromSelector(action) }?.combo?.label
+        }
+        check(Commander.buttons.map { binding($0.0) } == ["F3", "F4", "F5", "F6", "F7", "F8"], "F3 through F8")
+        check(binding(#selector(W.rename(_:))) == "⇧F6" && binding(#selector(W.refresh(_:))) == "⌃R", "rename and refresh")
+        let order: [Selector] = [#selector(W.showListStyle(_:)), #selector(W.showDetails(_:)), #selector(W.commanderName(_:)),
+            #selector(W.commanderExtension(_:)), #selector(W.commanderDate(_:)), #selector(W.commanderSize(_:)), #selector(W.commanderUnsorted(_:))]
+        check(order.map(binding) == (1...7).map { "⌃F\($0)" }, "Ctrl+F1 through Ctrl+F7 change the view and order")
+        check(binding(#selector(W.refreshActivePane(_:))) == "F2" && binding(#selector(W.directoryHotlist(_:))) == "⌃D", "refresh and directory hotlist")
+        check(binding(#selector(W.compareSelectedFiles(_:))) == "⌃⌘F3" && binding(#selector(W.comparePaneFiles(_:))) == "⌃⇧⌘F3"
+            && binding(#selector(W.comparePaneFolders(_:))) == "⇧F2", "file and folder comparison shortcuts")
+        let wc = W(url: folder)
+        // The self-test can run in the background without a key window. Route menu events
+        // to the scratch window only, independently of the foreground application.
+        let actions = order + [#selector(W.copyToOtherPane(_:)), #selector(W.moveToOtherPane(_:))]
+        for item in Shortcuts.allItems(NSApp.mainMenu!) {
+            if let action = item.action, actions.contains(action) { item.target = wc }
+        }
+        wc.showWindow(nil)
+        Task { @MainActor in
+            check(!wc.isDualPane, "the profile leaves a new window in one pane")
+            wc.toggleDualPane(nil)
+            for _ in 0..<100 {
+                if wc.leftList.folder != nil && wc.rightList.folder != nil { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            wc.switchPane(nil)
+            check(wc.isDualPane && wc.rightList.folder != nil && wc.list === wc.leftList, "two panes with focus on the left")
+            @MainActor func press(_ key: String, _ code: UInt16) {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: wc.window!.windowNumber, context: nil, characters: key,
+                    charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
+                wc.window?.sendEvent(event)
+            }
+            @MainActor func checkBorder(_ active: FileListController, _ inactive: FileListController, _ label: String) {
+                check(active.card.isActivePane && !inactive.card.isActivePane, "the active border follows \(label) immediately")
+                let accent = Palette.of(active.card).accent.withAlphaComponent(0.7).cgColor
+                check(active.card.layer?.borderColor == accent && inactive.card.layer?.borderColor != accent, "only the active pane has the accent colour after \(label)")
+            }
+            wc.window?.contentView?.layoutSubtreeIfNeeded()
+            wc.window?.displayIfNeeded()
+            // Run the list's own empty-space click handling, even without a key window.
+            @MainActor func clickList(_ list: FileListController) {
+                let table = list.table
+                let point = table.convert(NSPoint(x: 70, y: table.rect(ofRow: table.numberOfRows - 1).maxY + 10), to: nil)
+                @MainActor func mouse(_ type: NSEvent.EventType) -> NSEvent {
+                    NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: wc.window!.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                }
+                NSApp.postEvent(mouse(.leftMouseUp), atStart: true)
+                table.mouseDown(with: mouse(.leftMouseDown))
+            }
+            clickList(wc.rightList)
+            check(wc.window?.firstResponder === wc.rightList.table && wc.list === wc.rightList, "clicking the right list puts the keyboard there")
+            checkBorder(wc.rightList, wc.leftList, "clicking the right list")
+            clickList(wc.leftList)
+            check(wc.window?.firstResponder === wc.leftList.table && wc.list === wc.leftList, "clicking the left list puts the keyboard there")
+            checkBorder(wc.leftList, wc.rightList, "clicking the left list")
+            wc.leftList.selectNoItems()
+            press(" ", 49)
+            check(wc.leftList.selectedRows == [0], "Space marks the first item")
+            let table = wc.leftList.table
+            let cell = table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NameCellView
+            check(cell?.textField?.textColor == classic.danger, "the marked file name turns red")
+            let tile = TileView(frame: .zero)
+            tile.isSelected = true
+            check(tile.label.textColor == classic.danger, "tiles use the same marked name colour")
+            tile.isSelected = false
+            check(tile.label.textColor == classic.text, "unmarking a tile restores the normal text colour")
+            press("\u{F727}", 114)
+            check(wc.leftList.selectedRows == [0, 1], "Insert marks the next item without dropping the first")
+            press(" ", 49)
+            check(wc.leftList.selectedRows == [0], "Space toggles the last mark")
+            press("\t", 48)
+            check(wc.list === wc.rightList, "Tab goes to the right pane")
+            checkBorder(wc.rightList, wc.leftList, "Tab to the right")
+            press("\t", 48)
+            check(wc.list === wc.leftList && wc.leftList.selectedRows == [0], "Tab returns with marks intact")
+            checkBorder(wc.leftList, wc.rightList, "Tab to the left")
+            let dest = root.appendingPathComponent("b")
+            wc.switchPane(nil)
+            wc.navigate(to: dest)
+            @MainActor func waitFor(_ condition: () -> Bool) async -> Bool {
+                for _ in 0..<100 {
+                    if condition() { return true }
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                return false
+            }
+            @MainActor func sendFunction(_ number: Int, code: UInt16, mods: NSEvent.ModifierFlags = []) -> Bool {
+                let key = String(UnicodeScalar(NSF1FunctionKey + number - 1)!)
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods.union(.function), timestamp: 0,
+                    windowNumber: wc.window!.windowNumber, context: nil, characters: key,
+                    charactersIgnoringModifiers: key, isARepeat: false, keyCode: code)!
+                return NSApp.mainMenu?.performKeyEquivalent(with: event) == true
+            }
+            if await waitFor({ wc.rightList.url == dest.standardizedFileURL && wc.rightList.folder != nil }) {
+                wc.switchPane(nil)
+                let copy = wc.list.selectedNames.first
+                check(sendFunction(5, code: 96), "the menu accepts F5")
+                check(await waitFor { wc.rightList.folder?.rowOf(name: copy ?? "") != nil }, "F5 copies to the opposite folder")
+                wc.list.invertSelection()
+                let move = wc.list.selectedNames.first
+                check(sendFunction(6, code: 97), "the menu accepts F6")
+                check(await waitFor {
+                    guard let move, let left = wc.leftList.folder, let right = wc.rightList.folder else { return false }
+                    return left.rowOf(name: move) == nil && right.rowOf(name: move) != nil
+                }, "F6 moves to the opposite folder")
+            } else { check(false, "load the destination pane") }
+            do { try await testComparison(wc, root: root) }
+            catch { check(false, "comparison: \(error)") }
+            wc.rightList.focus()
+            let pane = wc.rightList
+            let marked: Set<String> = ["second.txt", "size.txt"]
+            check(Set(pane.selectedNames) == marked, "two files marked before sorting")
+            check(sendFunction(4, code: 118, mods: .control) && pane.sortKey == .type && wc.leftList.sortKey == .name, "Ctrl+F4 sorts only the active pane by extension")
+            check(sendFunction(5, code: 96, mods: .control) && pane.sortKey == .modified && !pane.ascending, "Ctrl+F5 shows newest first")
+            check(sendFunction(6, code: 97, mods: .control) && pane.sortKey == .size && !pane.ascending, "Ctrl+F6 shows largest first")
+            check(sendFunction(7, code: 98, mods: .control) && pane.sortKey == .unsorted, "Ctrl+F7 restores directory order")
+            if let folder = pane.folder {
+                let ids = folder.itemsAt(rows: Array(0..<folder.count()))
+                check(ids == ids.sorted(), "unsorted rows follow the original directory listing")
+            }
+            check(sendFunction(3, code: 99, mods: .control) && pane.sortKey == .name && pane.ascending, "Ctrl+F3 orders by name")
+            check(sendFunction(3, code: 99, mods: .control) && !pane.ascending, "repeating the sort reverses it")
+            check(Set(pane.selectedNames) == marked, "the same files stay marked after sorting \(pane.selectedNames)")
+            do {
+                try testPreview(root)
+                try await testDocuments(root)
+            } catch { check(false, "preview fixture: \(error)") }
+            await testPanePairs(wc, root)
+            await testSession(wc, root)
+            wc.toggleDualPane(nil)
+            wc.refresh(nil)
+            check(!wc.isDualPane, "a refresh honours a manually closed pane")
+            AppSettings.theme = previousTheme
+            check(AppSettings.material == material && AppSettings.accent == accent && Commander.enabled,
+                  "switching back restores the previous appearance and keeps the shortcuts")
+            wc.close()
+            Commander.enabled = false
+            check(Shortcuts.commands().map { $0.combo } == original, "the previous shortcuts survive the profile")
+            for (key, value) in saved { defaults.set(value, forKey: key) }
+            finish(root)
+        }
+    }
+
+    /// What the app saves when it closes opens again as it was.
+    private static func testSession(_ wc: BrowserWindowController, _ root: URL) async {
+        let preview = UserDefaults.standard.object(forKey: "previewShown")
+        let left = root.appendingPathComponent("left"), right = root.appendingPathComponent("right")
+        wc.leftList.focus()
+        wc.navigate(to: root)
+        wc.navigate(to: left)
+        wc.rightList.focus()
+        wc.navigate(to: root)
+        wc.navigate(to: right)
+        wc.leftList.previewShown = false
+        wc.rightList.previewShown = true
+        guard let data = try? JSONEncoder().encode([wc.sessionWindow]), let saved = try? JSONDecoder().decode([Sessions.Window].self, from: data)
+        else { return check(false, "a session is saved") }
+        let again = BrowserWindowController(url: root)
+        again.restore(saved[0])
+        @MainActor func path(_ l: FileListController) -> String? { l.url?.path }
+        for _ in 0..<100 {
+            if again.leftList.folder != nil, again.rightList.folder != nil, path(again.leftList) == left.standardizedFileURL.path { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        check(again.isDualPane && path(again.leftList) == left.standardizedFileURL.path && path(again.rightList) == right.standardizedFileURL.path, "both panes open where they were")
+        check(again.list === again.rightList, "the same pane is active")
+        check(!again.leftList.previewShown && again.rightList.previewShown, "each pane's preview is as it was")
+        again.goBack(nil)
+        for _ in 0..<100 {
+            if path(again.rightList) == root.standardizedFileURL.path { break }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        check(path(again.rightList) == root.standardizedFileURL.path, "Back still goes where the pane had been")
+        let old = Data(#"[{"tabs":["/"],"active":0}]"#.utf8)
+        check((try? JSONDecoder().decode([Sessions.Window].self, from: old))?.first?.details == nil, "a session of an earlier version still opens")
+        again.restore(.init(tabs: ["/nowhere/at/all", left.path], active: 1))
+        check(!again.isDualPane && again.tabAddresses == [left.standardizedFileURL.path] && again.activeTab == 0, "a folder that is gone is left out")
+        again.close()
+        wc.leftList.previewShown = false
+        wc.rightList.previewShown = false
+        UserDefaults.standard.set(preview, forKey: "previewShown")
+    }
+
+    private static func testPanePairs(_ wc: BrowserWindowController, _ root: URL) async {
+        let saved = UserDefaults.standard.object(forKey: "panePairs"), keys = Shortcuts.overrides
+        PanePairs.all = []
+        let a = root.appendingPathComponent("left"), b = root.appendingPathComponent("right")
+        PanePairs.add(name: "One", left: "~", right: a.path)
+        PanePairs.add(name: "Two", left: b.path, right: a.path)
+        PanePairs.add(name: "Three", left: a.path, right: b.path)
+        let pairs = PanePairs.all
+        func label(_ p: PanePair) -> String? { Shortcuts.commands().first { $0.selector == p.shortcutID }?.combo?.label }
+        check(pairs.map(label) == ["⌥⌘1", "⌥⌘2", "⌥⌘3"], "each pane pair gets keys of its own")
+        check(Shortcuts.commands().filter { $0.combo?.label.hasPrefix("⌥⌘") == true && (1...9).contains(Int($0.combo!.key) ?? 0) }.count == 3, "no other command has those keys")
+        Shortcuts.overrides[pairs[1].shortcutID] = Shortcuts.Combo(key: "j", mods: NSEvent.ModifierFlags([.control, .command]).rawValue)
+        check(pairs.map(label) == ["⌥⌘1", "⌃⌘J", "⌥⌘3"], "changing one pair's keys leaves the others")
+        @MainActor func press(_ key: String, _ mods: NSEvent.ModifierFlags) -> Bool {
+            for item in Shortcuts.allItems(NSApp.mainMenu!) where item.action == #selector(BrowserWindowController.openPanePair(_:)) { item.target = wc }
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: wc.window!.windowNumber,
+                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)!
+            return NSApp.mainMenu!.performKeyEquivalent(with: event)
+        }
+        @MainActor func shows(_ l: URL, _ r: URL) async -> Bool {
+            for _ in 0..<100 {
+                if wc.isDualPane, wc.list === wc.leftList, wc.leftList.url?.path == l.standardizedFileURL.path, wc.rightList.url?.path == r.standardizedFileURL.path { return true }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return false
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        wc.toggleDualPane(nil)
+        check(press("1", [.command, .option]), "the menu accepts a pair's keys")
+        check(await shows(home, a), "a pair splits a single pane: home left, the other folder right")
+        check(press("j", [.control, .command]), "the menu accepts changed keys")
+        check(await shows(b, a), "another pair replaces both folders")
+        wc.openSettings(nil)
+        _ = press("3", [.command, .option])
+        check(await shows(a, b), "a pair opens from Settings in a split tab")
+        PanePairs.remove(pairs[0].id)
+        check(PanePairs.all.map(label) == ["⌃⌘J", "⌥⌘3"], "removing a pair keeps the keys of the rest")
+        PanePairs.add(name: "Four", left: "~", right: "~")
+        check(PanePairs.all.last.flatMap(label) == "⌥⌘1", "a new pair takes the free keys")
+        check(PanePair.url("Downloads") == nil && PanePair.url("~")?.path == home.standardizedFileURL.path, "folders are full paths or begin with ~")
+        // the sidebar
+        @MainActor func lists(_ v: NSView) -> [SidebarListView] { v.subviews.flatMap { ($0 as? SidebarListView).map { [$0] } ?? lists($0) } }
+        if let side = lists(wc.window!.contentView!).first(where: { $0.items.contains { $0.kind == .home } }) {
+            let rows = side.items.filter { $0.kind == .panePair }
+            check(rows.map(\.title) == ["Two", "Three", "Four"] && rows.map(\.keys) == ["⌃⌘J", "⌥⌘3", "⌥⌘1"], "the sidebar lists the pairs with their keys")
+            side.owner?.clicked(rows[0])
+            check(await shows(b, a), "a click in the sidebar opens the pair")
+            let before = PanePairs.all
+            PanePairs.all = []
+            check(!side.items.contains { $0.kind == .panePair || $0.section == .panePairs }, "without pairs the sidebar has no heading for them")
+            PanePairs.all = before
+        } else { check(false, "the sidebar's list") }
+        UserDefaults.standard.set(saved, forKey: "panePairs")
+        Shortcuts.overrides = keys
+    }
+
+    private static func testPreview(_ root: URL) throws {
+        let pdf = root.appendingPathComponent("portrait.pdf")
+        let page = NSView(frame: NSRect(x: 0, y: 0, width: 595, height: 842))
+        try page.dataWithPDF(inside: page.bounds).write(to: pdf)
+        let pane = PreviewPane(frame: NSRect(x: 0, y: 0, width: 660, height: 1180))
+        pane.show(pdf)
+        pane.layoutSubtreeIfNeeded()
+        guard let scroll = pane.subviews.compactMap({ $0 as? NSScrollView }).first,
+              let content = scroll.documentView, let box = content.subviews.first,
+              let zoom = box.subviews.compactMap({ $0 as? NSScrollView }).first,
+              let preview = zoom.documentView as? QLPreviewView else {
+            check(false, "Quick Look opens the test PDF")
+            return
+        }
+        let tall = preview.frame.height
+        check(tall > 900 && content.frame.height <= 1181, "a large pane fits a portrait PDF above its details (\(tall) pt)")
+        pane.setFrameSize(NSSize(width: 660, height: 360))
+        pane.layoutSubtreeIfNeeded()
+        check(preview.frame.height == 232 && content.frame.height > 360, "a short pane scrolls the details below the preview")
+        pane.setFrameSize(NSSize(width: 660, height: 1180))
+        pane.layoutSubtreeIfNeeded()
+        check(preview.frame.height == tall, "resizing back expands the same PDF again")
+        // Quick Look still draws workbooks, magnified as a picture
+        let workbook = root.appendingPathComponent("sales.xlsx")
+        try Data("x".utf8).write(to: workbook)
+        pane.show(workbook)
+        pane.layoutSubtreeIfNeeded()
+        let buttons = box.subviews.compactMap { $0 as? NSButton }
+        guard let plus = buttons.first(where: { $0.title == "+" }),
+              let minus = buttons.first(where: { $0.title == "−" }),
+              let reset = buttons.first(where: { $0.title == "100%" }) else {
+            check(false, "preview zoom buttons")
+            return
+        }
+        let original = zoom.frame
+        let sheet = preview.convert(preview.bounds, to: box)
+        for _ in 0..<4 { plus.performClick(nil) }
+        check(reset.title == "200%" && zoom.frame == original, "200% keeps the preview pane and metadata in place")
+        let enlarged = preview.convert(preview.bounds, to: box)
+        check(abs(enlarged.width - 2 * sheet.width) < 1 && abs(enlarged.height - 2 * sheet.height) < 1,
+              "the Quick Look document grows inside a fixed viewport")
+        let clip = zoom.contentView
+        let top = clip.isFlipped ? clip.bounds.minY : clip.documentRect.maxY - clip.bounds.maxY
+        check(abs(clip.bounds.minX) < 1 && abs(top) < 1, "the first rows of a workbook stay visible at 200%")
+        let start = clip.bounds.origin
+        clip.scroll(to: NSPoint(x: 40, y: clip.documentRect.midY / 2))
+        check(clip.bounds.minX != start.x && clip.bounds.minY != start.y, "the enlarged sheet can scroll in both directions")
+        let beforeDrag = clip.bounds.origin
+        func dragEvent(_ type: NSEvent.EventType, _ at: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: 0,
+                windowNumber: pane.window?.windowNumber ?? 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        let end = NSPoint(x: 80, y: 120)
+        zoom.mouseDown(with: dragEvent(.leftMouseDown, NSPoint(x: 100, y: 100)))
+        zoom.mouseDragged(with: dragEvent(.leftMouseDragged, end))
+        zoom.mouseUp(with: dragEvent(.leftMouseUp, end))
+        check(clip.bounds.minX > beforeDrag.x && clip.bounds.minY != beforeDrag.y, "dragging pans the magnified sheet")
+        minus.performClick(nil)
+        check(reset.title == "175%", "minus zooms out one step")
+        reset.performClick(nil)
+        check(zoom.magnification == 1 && !minus.isEnabled && reset.title == "100%", "the percentage resets to fit")
+        zoom.magnification = 6
+        check(!plus.isEnabled && reset.title == "600%", "zoom stops at 600%")
+        pane.show(pdf)
+        pane.layoutSubtreeIfNeeded()
+        check(zoom.magnification == 1 && reset.title == "100%", "a new document starts at 100%")
+        pane.show(root)
+        pane.layoutSubtreeIfNeeded()
+        check(box.frame.height == 232 && buttons.allSatisfy(\.isHidden), "folders keep a compact area without zoom controls")
+        pane.show(nil)
+    }
+
+    /// Markdown, HTML and CSV: formatted, safe to select, and zoomed by the size of their text.
+    private static func testDocuments(_ root: URL) async throws {
+        let saved = UserDefaults.standard.object(forKey: "previewTextScale")
+        defer { UserDefaults.standard.set(saved, forKey: "previewTextScale") }
+        DocumentPreview.textScale = 1
+        let png = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 20, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        try png.representation(using: .png, properties: [:])!.write(to: root.appendingPathComponent("pic ø.png"))
+        try "h1 { color: rgb(1, 2, 3) }".write(to: root.appendingPathComponent("style.css"), atomically: true, encoding: .utf8)
+        let words = String(repeating: "Blåbærsyltetøy på brødskiva. ", count: 40)
+        let md = root.appendingPathComponent("read me.md"), html = root.appendingPathComponent("page.html"), csv = root.appendingPathComponent("varer.csv")
+        try "# Tittel\n\n\(words)\n\n![p](<pic ø.png>)\n\n- [x] ferdig\n\n| a | b |\n|---|---|\n| 1 | 2 |\n".write(to: md, atomically: true, encoding: .utf8)
+        try "<link rel=stylesheet href=style.css><h1>Side</h1><p>\(words)</p><img src='pic ø.png'><script>document.title='ran'</script><img id=far onerror=\"document.title='ran'\" src='https://example.invalid/x.png'>".write(to: html, atomically: true, encoding: .utf8)
+        try "Vare;Pris\nPapir;12,50\nBlyant;3,00\n".write(to: csv, atomically: true, encoding: .utf8)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let pane = PreviewPane(frame: NSRect(x: 0, y: 0, width: 420, height: 900))
+        window.contentView = pane
+        @MainActor func all<T: NSView>(_ type: T.Type, _ v: NSView) -> [T] { v.subviews.flatMap { ($0 as? T).map { [$0] } ?? all(type, $0) } }
+        @MainActor func open(_ url: URL, _ ready: String) async -> DocumentPreview? {
+            pane.show(url)
+            pane.layoutSubtreeIfNeeded()
+            guard let view = all(DocumentPreview.self, pane).first else { return nil }
+            for _ in 0..<100 {
+                if (try? await view.web.evaluateJavaScript("document.readyState == 'complete' && !!(\(ready))")) as? Bool == true { return view }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return nil
+        }
+        @MainActor func number(_ view: DocumentPreview, _ js: String) async -> Double {
+            ((try? await view.web.evaluateJavaScript(js)) as? NSNumber)?.doubleValue ?? -1
+        }
+        guard let view = await open(md, "document.querySelector('h1')?.textContent == 'Tittel'") else { return check(false, "Markdown opens formatted") }
+        check(await number(view, "document.querySelectorAll('td, input[type=checkbox]').length") == 3, "Markdown shows tables and tasks")
+        check(await number(view, "document.images[0].naturalWidth") == 40, "a picture beside the Markdown file shows")
+        let buttons = all(NSButton.self, pane)
+        guard let plus = buttons.first(where: { $0.title == "+" }), let reset = buttons.first(where: { $0.title == "100%" }) else { return check(false, "zoom buttons") }
+        let before = await number(view, "document.documentElement.scrollHeight * \(view.web.pageZoom)")
+        while DocumentPreview.textScale < 2 { plus.performClick(nil) }
+        try await Task.sleep(for: .milliseconds(200))
+        check(reset.title == "200%" && view.web.pageZoom == 2, "plus makes the text larger")
+        check(await number(view, "document.documentElement.scrollWidth - document.documentElement.clientWidth") <= 0, "larger text wraps to the pane")
+        check(await number(view, "document.documentElement.scrollHeight * 2") > before * 1.5, "wrapped text takes more lines")
+
+        guard await open(html, "document.querySelector('h1')?.textContent == 'Side'") != nil else { return check(false, "HTML opens") }
+        check(view.web.pageZoom == 2 && reset.title == "200%", "the next document keeps the text size")
+        check(await number(view, "getComputedStyle(document.querySelector('h1')).color == 'rgb(1, 2, 3)'") == 1, "HTML uses the style sheet beside it")
+        check(await number(view, "document.images[0].naturalWidth") == 40, "HTML shows the picture beside it")
+        check(await number(view, "document.title == ''") == 1, "a previewed page runs no scripts")
+
+        guard await open(csv, "document.querySelector('td')?.textContent == 'Papir'") != nil else { return check(false, "CSV opens as a table") }
+        check(await number(view, "document.querySelectorAll('th').length") == 2, "CSV finds the semicolon")
+        reset.performClick(nil)
+        check(view.web.pageZoom == 1 && reset.title == "100%", "the percentage resets the text size")
+        let sql = root.appendingPathComponent("slett.sql")
+        try "-- rydd\ndelete from [Sak] where Nr = 1;\n".write(to: sql, atomically: true, encoding: .utf8)
+        check(await open(sql, "document.querySelectorAll('.l').length == 2 && document.querySelector('.k')?.textContent == 'delete'") != nil, "SQL opens coloured, line by line")
+        for format in [ArchiveFormat.zip, .sevenZ, .tarGz] {
+            let file = root.appendingPathComponent("pakke." + archiveExtension(format: format))
+            try compress(sources: [md.path, root.appendingPathComponent("a").path], dest: file.path, format: format)
+            check(await open(file, "[...document.querySelectorAll('.file')].some(e => e.textContent.includes('read me.md')) && document.querySelector('summary')?.textContent == 'a'") != nil,
+                  "\(file.lastPathComponent) lists its files and folders")
+        }
+        pane.show(root)
+        pane.layoutSubtreeIfNeeded()
+        check(view.isHidden, "a folder hides the document")
+        window.close()
+    }
+
+    private static func testComparison(_ wc: BrowserWindowController, root: URL) async throws {
+        let a = root.appendingPathComponent("left"), b = root.appendingPathComponent("right")
+        let fm = FileManager.default
+        for dir in [a, b] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        func file(_ dir: URL, _ name: String, _ seconds: Int, _ text: String = "x") throws {
+            let url = dir.appendingPathComponent(name)
+            try Data(text.utf8).write(to: url)
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(1700000000 + seconds))], ofItemAtPath: url.path)
+        }
+        try file(a, "only left.txt", 0)
+        try file(b, "only right.txt", 0)
+        try file(a, "first.txt", 4)
+        try file(b, "first.txt", 0)
+        try file(a, "second.txt", 0)
+        try file(b, "second.txt", 4)
+        try file(a, "size.txt", 0)
+        try file(b, "size.txt", 0, "longer")
+        try file(a, "same.txt", 0)
+        try file(b, "same.txt", 2)
+        try file(a, "type", 0)
+        try fm.createDirectory(at: b.appendingPathComponent("type"), withIntermediateDirectories: true)
+        // Navigate both tabs so a delayed watch event from F5/F6 cannot reload the
+        // old copy destination while the comparison or a context menu is running.
+        wc.leftList.focus()
+        wc.navigate(to: a)
+        wc.rightList.focus()
+        wc.navigate(to: b)
+        for _ in 0..<100 {
+            if wc.leftList.folder?.rowOf(name: "only left.txt") != nil &&
+               wc.rightList.folder?.rowOf(name: "only right.txt") != nil { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard let left = wc.leftList.folder, let right = wc.rightList.folder,
+              left.rowOf(name: "only left.txt") != nil, right.rowOf(name: "only right.txt") != nil else {
+            check(false, "load both comparison folders")
+            return
+        }
+        wc.leftList.show(left, at: a, selecting: ["only left.txt", "first.txt"])
+        wc.rightList.show(right, at: b, selecting: ["only right.txt"])
+        wc.leftList.focus()
+        let files = wc.comparisonFiles(acrossPanes: false)
+        check(files?.map(\.lastPathComponent) == ["first.txt", "only left.txt"], "same-pane comparison follows list order")
+        check(wc.comparisonFiles(acrossPanes: true) == nil, "cross-pane comparison needs exactly one file per side")
+        let two = String(localized: "Compare Selected Files in VS Code")
+        let across = String(localized: "Compare One File from Each Pane in VS Code")
+        let menu = wc.leftList.contextMenu()
+        check(menu.item(withTitle: two)?.isEnabled == true && menu.item(withTitle: across) == nil,
+              "two marked files offer a direct comparison")
+        wc.leftList.show(left, at: a, selecting: ["only left.txt", "first.txt", "size.txt"])
+        let table = wc.leftList.table
+        let row = Int(left.rowOf(name: "only left.txt")!)
+        let point = table.convert(NSPoint(x: 24, y: table.rect(ofRow: row).midY), to: nil)
+        let click = NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0,
+            windowNumber: wc.window!.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        let title = String(format: String(localized: "Compare “%@” in VS Code With"), "only left.txt")
+        let choices = table.menu(for: click)?.item(withTitle: title)?.submenu
+        check(choices?.items.map(\.title) == ["first.txt", "size.txt"] && wc.leftList.selectedRows.count == 3,
+              "right-clicking one of three files keeps all marks and offers the other two")
+        wc.leftList.show(left, at: a, selecting: ["only left.txt"])
+        wc.rightList.focus()
+        check(wc.rightList.contextMenu().item(withTitle: across)?.isEnabled == true,
+              "one file on each side offers a cross-pane comparison")
+        let pair = wc.comparisonFiles(acrossPanes: true)
+        check(pair?.map(\.lastPathComponent) == ["only left.txt", "only right.txt"], "left and right stay in order when the right pane is active")
+        if let pair, let code = Editors.visualStudioCode() {
+            let command = try Editors.diffProcess(pair)
+            check(command.arguments == ["--diff", pair[0].path, pair[1].path] && fm.isExecutableFile(atPath: command.executableURL!.path),
+                "VS Code receives two separate paths with spaces")
+            check(Editors.resolve("") == code, "automatic editor prefers VS Code")
+        }
+        check(Editors.resolve(a.path)?.path == a.path, "a manually selected editor takes priority")
+        let same = PaneDifferences.compare(left, left)
+        check(same.0.rows.isEmpty && same.1.rows.isEmpty, "matching folders have no differences")
+        wc.rightList.show(left, at: a, selecting: ["only left.txt"])
+        check(wc.comparisonFiles(acrossPanes: true) == nil, "the same file in both panes cannot be compared to itself")
+        wc.rightList.show(right, at: b, selecting: ["type"])
+        wc.rightList.sort(by: .name, ascending: false)
+        check(wc.comparisonFiles(acrossPanes: true) == nil, "a directory cannot be passed to VS Code as a file")
+        check(wc.rightList.contextMenu().item(withTitle: across) == nil, "folders have no file comparison command")
+        wc.comparePaneFolders(nil)
+        for _ in 0..<100 {
+            if wc.leftList.selectedRows.count == 4 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        check(Set(wc.leftList.selectedNames) == ["only left.txt", "first.txt", "size.txt", "type"], "left differences and FAT timestamp tolerance")
+        check(Set(wc.rightList.selectedNames) == ["only right.txt", "second.txt", "size.txt", "type"], "right differences with reversed sort order")
+        wc.comparePaneFolders(nil)
+        wc.leftList.selectNoItems()
+        try await Task.sleep(for: .milliseconds(60))
+        check(wc.leftList.selectedRows.isEmpty, "a pending comparison does not overwrite a new selection")
+        wc.rightList.show(right, at: b, selecting: ["second.txt", "size.txt"])
+    }
+
     static func run() {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("rf-selftest-\(UUID().uuidString)")
@@ -25,6 +523,9 @@ enum SelfTest {
         try? fm.createDirectory(at: b, withIntermediateDirectories: true)
         try? Data(repeating: 7, count: 3_000_000).write(to: a.appendingPathComponent("big.bin"))
         try? "hello".write(to: a.appendingPathComponent("folder/inner/note.txt"), atomically: true, encoding: .utf8)
+        if ProcessInfo.processInfo.environment["RF_SELFTEST"] == "commander" {
+            return commander(root, folder: a)
+        }
         let um = FileUndo.shared.manager
 
         let sidebarOrder = AppSettings.defaultSidebarSectionOrder

@@ -362,16 +362,21 @@ enum SettingsContent {
     }
 
     static func appearancePool() -> [SettingsRow] {
-            return [
+            let theme: [SettingsRow] = [
                 .card(
                     title: String(localized: "Theme"), detail: nil, icon: "sun-moon",
                     control: .choice(
                         options: [
                             ("system", String(localized: "System")), ("light", String(localized: "Light")), ("dark", String(localized: "Dark")),
-                            ("black", String(localized: "Black (OLED)")),
+                            ("black", String(localized: "Black (OLED)")), ("commander", "Total Commander"),
                         ],
                         get: { AppSettings.theme.rawValue },
                         set: { AppSettings.theme = AppSettings.Theme(rawValue: $0) ?? .system })),
+            ]
+            // The classic palette supplies its own opaque surfaces and accent. Keep the
+            // user's material and accent saved for when they switch back.
+            if AppSettings.theme == .commander { return theme + appearanceExtraRows() }
+            return theme + [
                 .card(
                     title: String(localized: "Window material"),
                     detail: String(localized: "Liquid Glass: the screen behind shows through glass. Translucent: the window takes the desktop’s tone. Solid: no transparency, like Finder."),

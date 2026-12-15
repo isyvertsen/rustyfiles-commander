@@ -10,7 +10,7 @@ extension Notification.Name {
 @MainActor
 enum AppSettings {
     /// "black": the dark palette with every surface pure black (OLED screens).
-    enum Theme: String, CaseIterable { case system, light, dark, black }
+    enum Theme: String, CaseIterable { case system, light, dark, black, commander }
     enum DateStyle: String, CaseIterable { case app, system, universal }
 
     /// The interface's languages, as the Windows app has them (49): Apple's code and the
@@ -148,7 +148,7 @@ enum AppSettings {
     }
 
     static var material: Material {
-        get { get("material", .glass) }
+        get { theme == .commander ? .solid : get("material", .glass) }
         set { set(newValue.rawValue, "material") }
     }
 
@@ -217,7 +217,7 @@ enum AppSettings {
     static func apply() {
         switch theme {
         case .system: NSApp.appearance = nil
-        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .light, .commander: NSApp.appearance = NSAppearance(named: .aqua)
         case .dark, .black: NSApp.appearance = NSAppearance(named: .darkAqua)
         }
         setDecimalSizes(on: decimalSizes)

@@ -146,6 +146,17 @@ final class BookmarksBar: FlippedView {
         }
     }
 
+    func showHotlist(in pane: NSView) {
+        let menu = NSMenu()
+        fill(menu, Bookmarks.items)
+        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+        if let here = current?(), here.isFileURL, !Bookmarks.contains(here) {
+            menu.addItem(ClosureMenuItem(title: String(localized: "Add this folder")) { Bookmarks.add([here]) })
+        }
+        menu.addItem(ClosureMenuItem(title: String(localized: "Import bookmarks…")) { Bookmarks.importFile(from: pane.window) })
+        menu.popUp(positioning: nil, at: NSPoint(x: 8, y: pane.isFlipped ? 8 : pane.bounds.maxY - 8), in: pane)
+    }
+
     private func fill(_ menu: NSMenu, _ items: [Bookmark]) {
         for b in items {
             switch b {

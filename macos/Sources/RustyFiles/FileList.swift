@@ -144,7 +144,9 @@ final class CommandBarView: FlippedView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        Palette.of(self).divider.setFill()
+        let p = Palette.of(self)
+        if p.isCommander { p.cardBg.setFill(); bounds.fill() }
+        p.divider.setFill()
         NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
     }
 
@@ -157,6 +159,8 @@ final class CommandBarView: FlippedView {
 /// settings.rs): Name (flex) · Date modified 150 · Type 150 · Size 100, right-aligned.
 enum ListColumn: String, CaseIterable {
     case name, modified, created, type, size, tags, git
+    /// Directory order has no visible column or header arrow.
+    case unsorted
     /// Where each item is: only in listings gathered from many folders (a search, a tag).
     case folder
     /// Online-only or on this device: only in a cloud folder (Google Drive, iCloud Drive and the
@@ -174,6 +178,7 @@ enum ListColumn: String, CaseIterable {
 
     var title: String {
         switch self {
+        case .unsorted: String(localized: "Unsorted")
         case .name: String(localized: "Name")
         case .modified: String(localized: "Date modified")
         case .type: String(localized: "Type")
@@ -194,6 +199,7 @@ enum ListColumn: String, CaseIterable {
 
     var defaultWidth: CGFloat {
         switch self {
+        case .unsorted: 0
         case .name: 320
         case .modified, .created, .type: 150
         case .size: 100
@@ -208,11 +214,12 @@ enum ListColumn: String, CaseIterable {
     }
 
     /// Tags, Git status and the properties are shown, not sorted by.
-    var sortable: Bool { self != .tags && self != .git && self != .folder && self != .status && !isProperty }
+    var sortable: Bool { self != .unsorted && self != .tags && self != .git && self != .folder && self != .status && !isProperty }
 
     var sort: SortColumn {
         switch self {
         case .name, .tags, .git, .folder, .status, .dimensions, .duration, .artist, .album, .title, .camera: .name
+        case .unsorted: .unsorted
         case .modified: .modified
         case .created: .created
         case .type: .kind
@@ -284,6 +291,7 @@ final class ListHeaderView: HoverView {
 
     override func draw(_ dirtyRect: NSRect) {
         let p = Palette.of(self)
+        if p.isCommander { p.windowBg.setFill(); bounds.fill() }
         let cols = columns
         let hot = hoverPoint.flatMap { pt in handle(at: pt) == nil ? cols.firstIndex { $0.1.contains(pt) } : nil }
         for (i, (col, r)) in cols.enumerated() {
@@ -716,7 +724,7 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
         if r >= 0 && isBesideName(p, row: r) { r = -1 }
         if r >= 0 && !selectedRowIndexes.contains(r) { selectRowIndexes([r], byExtendingSelection: false) }
         if r < 0 { deselectAll(nil) }
-        return list?.contextMenu()
+        return list?.contextMenu(clickedRow: r >= 0 ? r : nil)
     }
 
     /// A point in the Name column well past the end of the item's name. The Name column takes
@@ -751,9 +759,9 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        let color = Palette.of(self).text
+        let p = Palette.of(self)
         enumerateAvailableRowViews { rowView, _ in
-            (rowView.view(atColumn: 0) as? NameCellView)?.textField?.textColor = color
+            (rowView.view(atColumn: 0) as? NameCellView)?.textField?.textColor = p.fileName(selected: rowView.isSelected)
             rowView.needsDisplay = true
         }
     }
@@ -812,6 +820,7 @@ final class StatusBarView: FlippedView {
 
     override func draw(_ dirtyRect: NSRect) {
         let p = Palette.of(self)
+        if p.isCommander { p.cardBg.setFill(); bounds.fill() }
         p.divider.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
         // px_3, gap_3, text_xs
@@ -893,7 +902,11 @@ final class CardView: FlippedView {
         blocksFileInteraction ? [] : super.accessibilityChildren()
     }
     /// Dual pane: this card's pane has the keyboard.
-    var isActivePane = false { didSet { if isActivePane != oldValue { needsDisplay = true } } }
+    var isActivePane = false {
+        didSet {
+            if isActivePane != oldValue { updateBorder(Palette.of(self)) }
+        }
+    }
 
     override var wantsUpdateLayer: Bool { true }
 
@@ -921,7 +934,10 @@ final class CardView: FlippedView {
         // Appearance › Background colour: the list's own colour, at the theme's strength
         let own = Palette.parse(AppSettings.listBackground)
         layer?.backgroundColor = (own.map { $0.withAlphaComponent(max(p.contentBg.alphaComponent, 0.85)) } ?? p.contentBg).cgColor
-        // the pane with the keyboard, in a dual pane, has an accent edge
+        updateBorder(p)
+    }
+
+    private func updateBorder(_ p: Palette) {
         layer?.borderColor = isActivePane ? p.accent.withAlphaComponent(0.7).cgColor : p.border.cgColor
     }
 

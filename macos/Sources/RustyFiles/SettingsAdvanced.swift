@@ -166,14 +166,23 @@ extension AppSettings {
 
 @MainActor
 enum Editors {
-    private static let known = ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "dev.zed.Zed", "com.sublimetext.4", "com.panic.Nova",
+    nonisolated private static let known = ["com.todesktop.230313mzl4w4u92", "dev.zed.Zed", "com.sublimetext.4", "com.panic.Nova",
                                 "com.barebones.bbedit", "com.apple.dt.Xcode"]
 
-    static var app: URL? {
-        if !AppSettings.editorApp.isEmpty, FileManager.default.fileExists(atPath: AppSettings.editorApp) {
-            return URL(fileURLWithPath: AppSettings.editorApp)
+    static var app: URL? { resolve(AppSettings.editorApp) }
+
+    // Launch Services can miss a local VS Code install and return Xcode as the first editor.
+    nonisolated static func visualStudioCode() -> URL? {
+        let installed = URL(fileURLWithPath: "/Applications/Visual Studio Code.app", isDirectory: true)
+        if FileManager.default.fileExists(atPath: installed.path) { return installed }
+        return NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode")
+    }
+
+    nonisolated static func resolve(_ path: String) -> URL? {
+        if !path.isEmpty, FileManager.default.fileExists(atPath: path) {
+            return URL(fileURLWithPath: path)
         }
-        return known.lazy.compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }.first
+        return visualStudioCode() ?? known.lazy.compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }.first
     }
 
     static var name: String { app.map { FileManager.default.displayName(atPath: $0.path) } ?? String(localized: "editor") }
