@@ -26,10 +26,16 @@ enum Updater {
     private(set) static var state: UpdateState?
     private(set) static var checking = false
     private static var timer: Timer?
+    private static let cloudKey = Bundle.main.infoDictionary?[CommanderUpdate.keyName] as? String
+    static var usesCloud: Bool { cloudKey != nil }
+    private static var pending: CommanderUpdate?
+    private static var relaunch = false
+    private static var installing = false
 
     /// The version running (Velopack's, else the bundle's).
     static var version: String {
-        installedVersion() ?? (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? coreVersion())
+        if usesCloud { return Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?" }
+        return installedVersion() ?? (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? coreVersion())
     }
 
     /// The new version waiting for a restart, if there is one.
@@ -53,24 +59,81 @@ enum Updater {
 
     /// Looks (and downloads), off the main thread. A check asked for by hand says what it found.
     static func check(manual: Bool) {
-        guard !checking else { return }
+        guard !checking, !installing, pending == nil else { return }
         checking = true
         changed()
+        if let key = cloudKey {
+            let current = Int(version)
+            Task {
+                let result = await Task.detached(priority: .utility) {
+                    guard let current else { throw CommanderUpdate.Failure.invalid }
+                    return try await CommanderUpdate.check(in: CommanderUpdate.folder, installed: current, key: key)
+                }.result
+                let found: UpdateState
+                switch result {
+                case .success(let update):
+                    pending = update
+                    found = update.map { .ready(version: String($0.build)) } ?? .upToDate
+                case .failure(let error): found = .failed(message: error.localizedDescription)
+                }
+                complete(found, manual: manual)
+            }
+            return
+        }
         let betas = AppSettings.betaUpdates
         Task.detached(priority: .utility) {
             let found = updateCheck(betas: betas)
-            await MainActor.run {
-                state = found
-                checking = false
-                changed()
-                if manual { tell(found) }
-            }
+            await complete(found, manual: manual)
         }
     }
 
-    /// Quits, and Velopack puts the new version in place and starts it.
+    private static func complete(_ found: UpdateState, manual: Bool) {
+        state = found
+        checking = false
+        changed()
+        if manual { tell(found) }
+    }
+
+    static func installOnQuit() -> NSApplication.TerminateReply {
+        guard let update = pending else { return .terminateNow }
+        guard !installing else { return .terminateLater }
+        installing = true
+        let restart = relaunch, app = Bundle.main.bundleURL
+        AppDelegate.shared.saveSession()
+        // After terminateLater AppKit runs a modal loop, which may not drain the main dispatch queue.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try update.install(over: app, restart: restart) }
+            RunLoop.main.perform(inModes: [.modalPanel, .default]) {
+                MainActor.assumeIsolated { finishInstall(result, restart: restart) }
+            }
+        }
+        return .terminateLater
+    }
+
+    private static func finishInstall(_ result: Result<Void, Error>, restart: Bool) {
+        if case .failure(let error) = result {
+            pending = nil
+            installing = false
+            relaunch = false
+            state = .failed(message: error.localizedDescription)
+            changed()
+            let alert = NSAlert()
+            alert.messageText = String(localized: "The update could not be applied.")
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+            NSApp.reply(toApplicationShouldTerminate: !restart)
+        } else {
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+    }
+
     static func restart() {
         guard ready != nil else { return }
+        if usesCloud {
+            relaunch = true
+            NSApp.terminate(nil)
+            return
+        }
         AppDelegate.shared.saveSession()
         if updateApplyAndRestart() {
             NSApp.terminate(nil)

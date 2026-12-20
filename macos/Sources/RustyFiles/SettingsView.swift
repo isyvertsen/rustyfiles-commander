@@ -452,7 +452,7 @@ enum SettingsContent {
             func open(_ s: String) -> () -> Void { { if let u = URL(string: s) { NSWorkspace.shared.open(u) } } }
             return [
                 .card(title: "rustyfiles", detail: String(localized: "A file manager that never freezes. Written in Rust."), icon: "info", control: .value(String(localized: "Version \(Updater.version)"))),
-                .section(String(localized: "Updates")),
+                .section(Updater.usesCloud ? "iCloud Drive / RustyFiles Commander" : String(localized: "Updates")),
                 .card(
                     title: Updater.summary, detail: nil, icon: "refresh-cw",
                     control: .buttons(Updater.ready != nil
@@ -461,9 +461,11 @@ enum SettingsContent {
                 .card(
                     title: String(localized: "Download updates by themselves"), detail: String(localized: "Looks soon after start and every two hours; a new version installs when rustyfiles restarts."), icon: "download",
                     control: .toggle(get: { AppSettings.autoUpdate }, set: { AppSettings.autoUpdate = $0 })),
+            ] + (Updater.usesCloud ? [] : [
                 .card(
                     title: String(localized: "Beta versions"), detail: String(localized: "Pre-releases arrive as updates too. A beta installed by hand takes the next betas anyway."), icon: "flask-conical",
-                    control: .toggle(get: { AppSettings.betaUpdates }, set: { AppSettings.betaUpdates = $0 })),
+                    control: .toggle(get: { AppSettings.betaUpdates }, set: { AppSettings.betaUpdates = $0 }))
+            ]) + [
                 .section("GitHub"),
                 .card(
                     title: String(localized: "Star it on GitHub"), detail: String(localized: "If rustyfiles is useful to you, it helps others find it too."), icon: "star",

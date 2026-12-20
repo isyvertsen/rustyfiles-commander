@@ -4,7 +4,7 @@ import AppKit
 if CommandLine.arguments.dropFirst().first == "--state" { exit(StateAPI.cliMain()) }
 
 // Velopack's hooks, and an update downloaded before put in place, come first (rf-mac updates.rs)
-updatesStartup()
+if Bundle.main.infoDictionary?[CommanderUpdate.keyName] == nil { updatesStartup() }
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared

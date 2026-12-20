@@ -959,6 +959,8 @@
 "Delete these %lld items immediately?": "Slette disse %lld elementene med en gang?",
 "This can’t be undone.": "Dette kan ikke angres.",
 "The update could not be applied.": "Oppdateringen kunne ikke installeres.",
+"The Commander update could not be verified.": "Kunne ikke bekrefte at Commander-oppdateringen er ekte.",
+"The update is not available locally yet. Check iCloud Drive and try again.": "Oppdateringen er ikke tilgjengelig lokalt ennå. Sjekk iCloud Drive og prøv igjen.",
 "Looking for updates…": "Ser etter oppdateringer…",
 "This copy was not installed from a release, so it does not update itself.": "Denne kopien ble ikke installert fra en utgivelse, så den oppdaterer seg ikke selv.",
 "rustyfiles %@ is the newest version.": "rustyfiles %@ er nyeste versjon.",

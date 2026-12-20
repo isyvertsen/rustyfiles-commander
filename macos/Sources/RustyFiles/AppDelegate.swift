@@ -198,6 +198,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Updater.installOnQuit()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         saveSession()
         FerryService.shared.stop()
