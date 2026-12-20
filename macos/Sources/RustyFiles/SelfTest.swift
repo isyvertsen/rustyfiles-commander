@@ -22,6 +22,9 @@ enum SelfTest {
         let defaults = UserDefaults.standard
         let saved = [Commander.key, "shortcuts", "commanderShortcuts", "theme"].map { ($0, defaults.object(forKey: $0)) }
         Commander.enabled = false
+        let home = BrowserTab.fresh(BrowserTab.homeURL)
+        check(home.isHome && home.right?.url == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL,
+              "Home starts beside the home folder even without Commander shortcuts")
         let original = Shortcuts.commands().map { $0.combo }
         let material = AppSettings.material, accent = AppSettings.accent
         let previousTheme = AppSettings.theme
@@ -58,14 +61,13 @@ enum SelfTest {
         }
         wc.showWindow(nil)
         Task { @MainActor in
-            check(!wc.isDualPane, "the profile leaves a new window in one pane")
-            wc.toggleDualPane(nil)
+            check(wc.isDualPane && wc.list === wc.leftList, "a new window starts with two panes and the left one active")
             for _ in 0..<100 {
                 if wc.leftList.folder != nil && wc.rightList.folder != nil { break }
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            wc.switchPane(nil)
-            check(wc.isDualPane && wc.rightList.folder != nil && wc.list === wc.leftList, "two panes with focus on the left")
+            check(wc.leftList.folder != nil && wc.rightList.folder != nil && wc.leftList.url == folder.standardizedFileURL &&
+                  wc.rightList.url == wc.leftList.url && wc.list === wc.leftList, "both panes load the starting folder independently")
             @MainActor func press(_ key: String, _ code: UInt16) {
                 let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                     windowNumber: wc.window!.windowNumber, context: nil, characters: key,
@@ -173,6 +175,10 @@ enum SelfTest {
             wc.toggleDualPane(nil)
             wc.refresh(nil)
             check(!wc.isDualPane, "a refresh honours a manually closed pane")
+            wc.restore(wc.sessionWindow)
+            check(!wc.isDualPane, "a restored tab keeps a manually closed pane closed")
+            wc.newTab(nil)
+            check(wc.isDualPane && wc.list === wc.leftList, "a fresh tab starts with two panes")
             AppSettings.theme = previousTheme
             check(AppSettings.material == material && AppSettings.accent == accent && Commander.enabled,
                   "switching back restores the previous appearance and keeps the shortcuts")
@@ -256,9 +262,14 @@ enum SelfTest {
         check(await shows(home, a), "a pair splits a single pane: home left, the other folder right")
         check(press("j", [.control, .command]), "the menu accepts changed keys")
         check(await shows(b, a), "another pair replaces both folders")
+        let second = wc.activeTab
         wc.openSettings(nil)
+        check(!wc.isDualPane, "Settings still opens in one pane")
+        let settings = wc.activeTab
         _ = press("3", [.command, .option])
         check(await shows(a, b), "a pair opens from Settings in a split tab")
+        let third = wc.activeTab, count = wc.tabAddresses.count
+        check(third != second, "the same folders in reverse order are a different pair")
         PanePairs.remove(pairs[0].id)
         check(PanePairs.all.map(label) == ["⌃⌘J", "⌥⌘3"], "removing a pair keeps the keys of the rest")
         PanePairs.add(name: "Four", left: "~", right: "~")
@@ -271,6 +282,14 @@ enum SelfTest {
             check(rows.map(\.title) == ["Two", "Three", "Four"] && rows.map(\.keys) == ["⌃⌘J", "⌥⌘3", "⌥⌘1"], "the sidebar lists the pairs with their keys")
             side.owner?.clicked(rows[0])
             check(await shows(b, a), "a click in the sidebar opens the pair")
+            check(wc.activeTab == second && wc.tabAddresses.count == count, "the sidebar returns to the tab already showing the pair")
+            check(wc.tabAddresses[third] == a.standardizedFileURL.path && wc.sessionWindow.details?[third].right == b.standardizedFileURL.path,
+                  "switching pairs leaves both folders of the previous tab intact")
+            wc.openSettings(nil)
+            check(wc.activeTab == settings, "the original Settings tab is still available")
+            check(press("3", [.command, .option]) && wc.activeTab == third && wc.tabAddresses.count == count,
+                  "a pair shortcut from Settings reuses the matching tab")
+            check(await shows(a, b), "the matching tab focuses the left pane")
             let before = PanePairs.all
             PanePairs.all = []
             check(!side.items.contains { $0.kind == .panePair || $0.section == .panePairs }, "without pairs the sidebar has no heading for them")
@@ -1077,7 +1096,7 @@ enum SelfTest {
         fm.createFile(atPath: second.path, contents: Data("2".utf8))
 
         let wc = BrowserWindowController(url: leftDir)
-        wc.toggleDualPane(nil)
+        wc.rightList.onFocus?()
         wc.navigate(to: rightDir)
 
         func waitUntil(timeout: TimeInterval = 5, _ ready: @escaping () -> Bool, then next: @escaping (Bool) -> Void) {
@@ -1126,7 +1145,6 @@ enum SelfTest {
         let w = Weak()
         do {
             let wc = AppDelegate.shared.openWindow(at: root)
-            wc.toggleDualPane(nil)
             wc.openTab(root)
             wc.toggleShelf(nil)
             w.window = wc; w.left = wc.leftList; w.right = wc.rightList

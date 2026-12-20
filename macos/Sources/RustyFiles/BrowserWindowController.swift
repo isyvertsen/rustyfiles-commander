@@ -54,6 +54,15 @@ final class BrowserTab {
 
     init(url: URL) { self.url = url.standardizedFileURL }
 
+    /// Only fresh tabs get a second pane. A restored session keeps the saved layout.
+    static func fresh(_ url: URL) -> BrowserTab {
+        let left = BrowserTab(url: Commander.startFolder(url))
+        if left.url.isFileURL || left.isHome {
+            left.right = BrowserTab(url: left.isHome ? FileManager.default.homeDirectoryForCurrentUser : left.url)
+        }
+        return left
+    }
+
     /// The Settings page is a place a tab goes to, like a folder (Location::Settings on Windows).
     static let settingsURL = URL(string: "rustyfiles:settings")!
     /// The Home page (Location::Home on Windows): quick access, drives, recent items.
@@ -289,10 +298,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: .rfSettingsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foldersChanged(_:)), name: .rfFoldersChanged, object: nil)
 
-        tabs = [BrowserTab(url: Commander.startFolder(url))]
+        tabs = [BrowserTab.fresh(url)]
         tab.selection = name.map { [$0] } ?? []
-        load(tab)
-        refreshTabs()
+        loadNewTab()
     }
 
     @available(*, unavailable)
@@ -660,8 +668,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         rightList.updateCommands()
     }
 
-    /// Go › Pane Pairs: both folders in this tab, each with its pane's history. The left one
-    /// takes the keyboard.
+    /// Go › Pane Pairs: return to the pair's tab or open both folders here.
     @objc func openPanePair(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String, let pair = PanePairs.all.first(where: { $0.shortcutID == id }) else { return }
         open(pair)
@@ -669,6 +676,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     private func open(_ pair: PanePair) {
         guard let left = PanePair.url(pair.left), let right = PanePair.url(pair.right) else { return }
+        // Compare the folders in order so restored tabs work too, without changing either tab's history.
+        func matches(_ t: BrowserTab) -> Bool {
+            guard let r = t.right, t.url.isFileURL, r.url.isFileURL else { return false }
+            return t.url.path == left.path && r.url.path == right.path
+        }
+        if let i = matches(tabs[active]) ? active : tabs.firstIndex(where: matches) {
+            activate(i)
+            focusPane(right: false)
+            leftList.focus()
+            return
+        }
         // Settings and Downloads have no second pane
         if tab.isSettings || tab.isDownloads { openTab(left, activate: true) }
         if !dual { toggleDualPane(nil) }
@@ -775,13 +793,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         saveTabState()
         // General › A new tab opens: Home, or the folder of the tab it opens from
         let here = tab.isPage ? BrowserTab.homeURL : tab.url
-        let t = BrowserTab(url: Commander.startFolder(AppSettings.newTabOpens == "current" ? here : BrowserTab.homeURL))
+        let t = BrowserTab.fresh(AppSettings.newTabOpens == "current" ? here : BrowserTab.homeURL)
         tabs.insert(t, at: active + 1)
         active += 1
         navBar.omnibar.end()
-        leaveDualLayout()
-        load(t)
-        refreshTabs()
+        loadNewTab()
         if AppSettings.newTabAddress { DispatchQueue.main.async { [weak self] in self?.navBar.omnibar.begin(.path) } }
     }
 
@@ -795,7 +811,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// A new tab right after the active one, showing `url`.
     func openTab(_ url: URL, activate: Bool? = nil, selecting name: String? = nil) {
         saveTabState()
-        let t = BrowserTab(url: url)
+        let t = BrowserTab.fresh(url)
         if let name { t.selection = [name] }
         tabs.insert(t, at: active + 1)
         // General › Always switch to a newly opened tab; off: it waits behind the current one
@@ -805,19 +821,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
         active += 1
         navBar.omnibar.end()
-        leaveDualLayout()
-        load(t)
-        refreshTabs()
+        loadNewTab()
     }
 
-    /// A new tab came in front of a split one: the window is laid out for it at once (issue 969:
-    /// Settings opened from a split tab kept the other pane on screen until something else laid
-    /// the window out, some seconds later).
-    private func leaveDualLayout() {
-        if !dual { rightActive = false }
+    /// Lay out both cards immediately so a single-pane page like Settings hides the old right pane (issue 969).
+    private func loadNewTab() {
+        rightActive = false
         leftList.card.isActivePane = false
         rightList.card.isActivePane = false
         root.needsLayout = true
+        for (t, _) in panes { load(t) }
+        refreshTabs()
     }
 
     /// This window for `RustyFiles --state` (StateAPI): its tabs, each one's folder and selection.
@@ -908,10 +922,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         let urls = addresses.compactMap(Sessions.url)
         guard !urls.isEmpty else { return }
         tabs.forEach { $0.stopDiskScansInBothPanes() }
-        tabs = urls.map { BrowserTab(url: Commander.startFolder($0)) }
+        tabs = urls.map { BrowserTab.fresh($0) }
         active = min(max(a, 0), tabs.count - 1)
-        load(tab)
-        refreshTabs()
+        loadNewTab()
     }
 
     // MARK: command palette (command_palette.rs)

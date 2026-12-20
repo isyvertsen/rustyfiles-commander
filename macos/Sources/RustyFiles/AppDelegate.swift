@@ -100,7 +100,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // RF_DEMO_DUAL (development): the window in dual pane
         if ProcessInfo.processInfo.environment["RF_DEMO_DUAL"] != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.controllers.first?.toggleDualPane(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                if let wc = self?.controllers.first, !wc.isDualPane { wc.toggleDualPane(nil) }
+            }
         }
         // RF_DEMO_SHELF (development): the shelf pane open
         if ProcessInfo.processInfo.environment["RF_DEMO_SHELF"] != nil {
