@@ -37,7 +37,9 @@ if [[ "${RF_REUSE_RUST:-0}" == 1 ]]; then
     fi
     swift build --package-path macos -c release
 else
-    RF_UNIVERSAL=0 macos/build.sh release
+    # Cargo strips release builds by default, and on macOS 27 the stripped macro libraries
+    # no longer load ("mis-aligned LINKEDIT string pool"), which stops the build.
+    RF_UNIVERSAL=0 CARGO_PROFILE_RELEASE_STRIP=false macos/build.sh release
 fi
 build=$(date -u +%Y%m%d%H%M%S)
 out="$PWD/macos/build/Commander-$build"
