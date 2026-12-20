@@ -780,12 +780,17 @@ enum SelfTest {
             let savedMaterial = d.object(forKey: "material")
             let savedWash = d.object(forKey: "surfaceWash")
             let savedAccent = d.object(forKey: "accent")
+            // The Total Commander theme has one palette of its own, light under any appearance,
+            // so these checks of the standard palettes run under the system theme.
+            let savedTheme = d.object(forKey: "theme")
             defer {
+                if let savedTheme { d.set(savedTheme, forKey: "theme") } else { d.removeObject(forKey: "theme") }
                 if let savedMaterial { d.set(savedMaterial, forKey: "material") } else { d.removeObject(forKey: "material") }
                 if let savedWash { d.set(savedWash, forKey: "surfaceWash") } else { d.removeObject(forKey: "surfaceWash") }
                 if let savedAccent { d.set(savedAccent, forKey: "accent") } else { d.removeObject(forKey: "accent") }
                 Palette.invalidate()
             }
+            d.set("system", forKey: "theme")
             d.set(50, forKey: "surfaceWash")
             d.set("", forKey: "accent")
             let lightHost = NSView()
